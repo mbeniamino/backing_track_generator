@@ -1,7 +1,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
 function(btg_test name)
-  add_executable(${name} ${name}.cpp)
+  add_executable(${name} ${name}.cpp uncaught.cpp)
   target_link_libraries(${name} PRIVATE btg_core btg_eigen Qt6::Test)
   target_compile_definitions(${name} PRIVATE BTG_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
   add_test(NAME ${name} COMMAND ${name})
@@ -27,7 +27,7 @@ btg_test(test_transpose)
 set_tests_properties(test_separation PROPERTIES TIMEOUT 600)
 
 # The UI (offscreen).
-add_executable(test_ui test_ui.cpp)
+add_executable(test_ui test_ui.cpp uncaught.cpp)
 target_link_libraries(test_ui PRIVATE btg_ui btg_eigen Qt6::Test)
 add_test(NAME test_ui COMMAND test_ui)
 set_tests_properties(test_ui PROPERTIES TIMEOUT 600)
