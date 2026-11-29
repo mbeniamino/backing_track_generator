@@ -68,13 +68,18 @@ RenderResult renderMix(const std::vector<Track> &tracks, int sampleRate, const Q
     }
 
     // Write next to the target, then rename: no half-written file on failure.
-    QTemporaryFile tmp(target.absoluteDir().filePath(QLatin1Char('.') + target.completeBaseName()
-                                                     + QStringLiteral("-XXXXXX.") + target.suffix()));
-    tmp.setAutoRemove(false);
-    if (!tmp.open())
-        throw RenderError(QStringLiteral("Could not write %1: %2").arg(target.fileName(), tmp.errorString()));
-    const QString tmpPath = tmp.fileName();
-    tmp.close();
+    // The QTemporaryFile only reserves the name: it must be gone before the
+    // rename, as its close() keeps the file open (and Windows can't rename an
+    // open file).
+    QString tmpPath;
+    {
+        QTemporaryFile tmp(target.absoluteDir().filePath(QLatin1Char('.') + target.completeBaseName()
+                                                         + QStringLiteral("-XXXXXX.") + target.suffix()));
+        tmp.setAutoRemove(false);
+        if (!tmp.open())
+            throw RenderError(QStringLiteral("Could not write %1: %2").arg(target.fileName(), tmp.errorString()));
+        tmpPath = tmp.fileName();
+    }
     try {
         fs::setDefaultMode(tmpPath);
         writeAudio(tmpPath, data.samples.data(), data.frames(), sampleRate, *format);
