@@ -1,10 +1,5 @@
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-*.egg-info/
-dist/
 build/
-
-# Local launcher
-run.sh
+.cache/
+packaging/arch/*/
+packaging/arch/*.pkg.tar.*
+build-appimage/

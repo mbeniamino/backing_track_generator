@@ -1,0 +1,42 @@
+# Arch Linux package, built from the source tree this file is in:
+#   cd packaging/arch && makepkg -si
+# (-s installs the build dependencies, -i the package.)
+
+pkgname=backing-track-generator
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Split a song into stems (Demucs), then mute, loop, transpose and slow them down, with a metronome'
+arch=('x86_64')
+license=('MIT')
+depends=('gcc-libs' 'glibc' 'qt6-base' 'libsndfile' 'portaudio' 'hicolor-icon-theme')
+makedepends=('cmake' 'ninja')
+optdepends=('ffmpeg: open m4a, aac, opus and other formats libsndfile does not read')
+# LTO off: the build is tested without it (one file relies on per-file
+# floating-point flags for thread-count-independent results).
+options=('!lto')
+
+_src="$startdir/../.."
+
+pkgver() {
+  sed -n 's/^project(backing_track_generator VERSION \([0-9.]*\).*/\1/p' "$_src/CMakeLists.txt"
+}
+
+build() {
+  # BTG_ARCH: the CPU target (x86-64-v3 = AVX2, the default; set it empty for
+  # any x86-64 CPU, ~20 % slower separation).
+  cmake -S "$_src" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DBTG_ARCH="${BTG_ARCH-x86-64-v3}" \
+    -DBTG_INSTALL_TOOLS=ON
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  install -Dm644 "$_src/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

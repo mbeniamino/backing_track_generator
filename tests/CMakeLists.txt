@@ -1,0 +1,33 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+function(btg_test name)
+  add_executable(${name} ${name}.cpp)
+  target_link_libraries(${name} PRIVATE btg_core btg_eigen Qt6::Test)
+  target_compile_definitions(${name} PRIVATE BTG_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+  add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+btg_test(test_audio_io)
+btg_test(test_beat_this)
+btg_test(test_beats)
+btg_test(test_engine)
+btg_test(test_cache)
+btg_test(test_misc)
+btg_test(test_model)
+btg_test(test_paths)
+btg_test(test_project)
+btg_test(test_realtime)
+btg_test(test_render)
+btg_test(test_resample)
+btg_test(test_safetensors)
+btg_test(test_separation)
+btg_test(test_stretch)
+btg_test(test_transpose)
+# The separation test needs the model: BTG_MODEL_DIR=<folder with htdemucs_6s.yaml>.
+set_tests_properties(test_separation PROPERTIES TIMEOUT 600)
+
+# The UI (offscreen).
+add_executable(test_ui test_ui.cpp)
+target_link_libraries(test_ui PRIVATE btg_ui btg_eigen Qt6::Test)
+add_test(NAME test_ui COMMAND test_ui)
+set_tests_properties(test_ui PROPERTIES TIMEOUT 600)

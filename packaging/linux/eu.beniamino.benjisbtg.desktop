@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Benji's Backing Track Generator
+GenericName=Stem Separator and Practice Player
+Comment=Split a song into instrument and voice tracks, then mute, loop, transpose and slow them down
+Exec=backing-track-generator %f
+Icon=eu.beniamino.benjisbtg
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=stems;separation;karaoke;practice;transpose;tempo;metronome;demucs;
+MimeType=audio/flac;audio/x-flac;audio/wav;audio/x-wav;audio/mpeg;audio/ogg;audio/x-vorbis+ogg;audio/opus;audio/x-opus+ogg;audio/mp4;audio/x-m4a;audio/aac;audio/x-aiff;
+StartupWMClass=backing-track-generator

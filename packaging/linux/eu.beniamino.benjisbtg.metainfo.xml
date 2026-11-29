@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metadata: what software centres and AppImage tools show. -->
+<component type="desktop-application">
+  <id>eu.beniamino.benjisbtg</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Benji's Backing Track Generator</name>
+  <summary>Split a song into stems, then practise with them</summary>
+  <developer id="eu.beniamino">
+    <name>Benji</name>
+  </developer>
+  <description>
+    <p>
+      Turns a song into a backing track: it splits the audio into vocals,
+      guitar, piano, bass, drums and other instruments, lets you mute, solo,
+      loop, transpose them and change their speed, and saves the result as a
+      project or renders it to a single audio file.
+    </p>
+    <ul>
+      <li>Separation with Demucs (htdemucs_6s), locally on the CPU</li>
+      <li>Transposition by up to an octave without changing tempo, and speed from 50 % to 150 % without changing pitch, applied in real time while playing</li>
+      <li>A metronome and count-in that follow the song's detected beats (beat_this), with bar numbers and loops of whole bars</li>
+      <li>Rendering to WAV, FLAC, MP3 or Ogg</li>
+    </ul>
+    <p>
+      The separation and beat detection models are downloaded on first use.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/mbeniamino/backing_track_generator</url>
+  <url type="bugtracker">https://github.com/mbeniamino/backing_track_generator/issues</url>
+  <url type="vcs-browser">https://github.com/mbeniamino/backing_track_generator/tree/cpp-port</url>
+  <launchable type="desktop-id">eu.beniamino.benjisbtg.desktop</launchable>
+  <provides>
+    <binary>backing-track-generator</binary>
+  </provides>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Music</category>
+  </categories>
+  <keywords>
+    <keyword>stems</keyword>
+    <keyword>separation</keyword>
+    <keyword>karaoke</keyword>
+    <keyword>practice</keyword>
+    <keyword>transpose</keyword>
+    <keyword>metronome</keyword>
+  </keywords>
+  <requires>
+    <internet>first-run</internet>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-11-29">
+      <description>
+        <p>First release of the C++ version.</p>
+      </description>
+    </release>
+  </releases>
+</component>
