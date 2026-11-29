@@ -25,9 +25,13 @@ fi
 while read -r test kind; do
     exe=$build/tests/$test.exe
     # Rerun on its own (under ctest on Windows its output did not reach the log).
-    out=$(cd "$build/tests" && QT_QPA_PLATFORM=offscreen timeout 900 "$exe" 2>&1)
-    annotate "$test ($kind)" "$(grep -E 'FAIL!|QFATAL|QWARN|QCRITICAL|Loc:|Actual|Expected|Uncaught|xception|Totals|crash' <<<"$out" | head -n 40)"
-    if [[ $kind == Exception || $kind == SEGFAULT ]]; then
+    # QtTest's log into a file too: its standard output did not come through.
+    txt=$(mktemp)
+    out=$(cd "$build/tests" && QT_QPA_PLATFORM=offscreen timeout 900 "$exe" -o "$(cygpath -w "$txt")",txt -o -,txt 2>&1)
+    annotate "$test ($kind)" "$({ cat "$txt"; echo "$out"; } | grep -E 'FAIL!|QFATAL|QWARN|QCRITICAL|Loc:|Actual|Expected|Uncaught|xception|Totals' | head -n 30)
+--- last lines of its log:
+$(grep -v '^PASS' "$txt" | tail -n 12)"
+    if [[ $kind != Failed ]]; then
         # Every throw with a short backtrace, then where it crashed: the last
         # throws before the end are the culprit.
         gdbscript=$(mktemp)
