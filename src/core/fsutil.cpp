@@ -9,7 +9,11 @@
 #include <chrono>
 #include <thread>
 
-#ifndef _WIN32
+#ifdef _WIN32
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/stat.h>
 #endif
 
@@ -53,23 +57,29 @@ std::filesystem::path toPath(const QString &path)
 void replace(const QString &src, const QString &dst)
 {
 #ifdef _WIN32
-    constexpr int retries[] = {50, 100, 200, 300, 400};
-#else
-    constexpr int retries[] = {0};
-#endif
-    std::error_code ec;
-    for (int delay : retries) {
-        std::filesystem::rename(toPath(src), toPath(dst), ec);
-        if (!ec)
-            return;
-        if (ec != std::errc::permission_denied || delay == 0)
-            break;
+    // MoveFileExW replaces an existing file in one step. A file that was just
+    // written is often still open in another process for a moment (an
+    // antivirus scanning it, the search indexer): retry for a few seconds.
+    const std::wstring from = QDir::toNativeSeparators(src).toStdWString();
+    const std::wstring to = QDir::toNativeSeparators(dst).toStdWString();
+    DWORD err = 0;
+    for (int delay : {0, 50, 100, 200, 300, 500, 800, 1000}) {
         std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+            return;
+        err = GetLastError();
+        if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION && err != ERROR_LOCK_VIOLATION)
+            break;
     }
+    throw FsError(QStringLiteral("Could not move %1 to %2: %3")
+                      .arg(QDir::toNativeSeparators(src), QDir::toNativeSeparators(dst), qt_error_string(int(err))));
+#else
+    std::error_code ec;
+    std::filesystem::rename(toPath(src), toPath(dst), ec);
     if (ec)
         throw FsError(QStringLiteral("Could not move %1 to %2: %3")
-                          .arg(QDir::toNativeSeparators(src), QDir::toNativeSeparators(dst),
-                               QString::fromLocal8Bit(ec.message().c_str())));
+                          .arg(src, dst, QString::fromLocal8Bit(ec.message().c_str())));
+#endif
 }
 
 void setDefaultMode([[maybe_unused]] const QString &path, [[maybe_unused]] bool isDir)

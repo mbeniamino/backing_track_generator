@@ -101,7 +101,12 @@ private Q_SLOTS:
         std::vector<Track> ts = tracks();
         ts[0].mute = true;
         const QString out = tmp.filePath(QStringLiteral("mix.") + ext);
-        const RenderResult res = renderMix(ts, SR, out);
+        RenderResult res;
+        try {
+            res = renderMix(ts, SR, out);
+        } catch (const Error &e) {
+            QFAIL(qPrintable(e.message()));
+        }
         QVERIFY(QFileInfo(out).isFile());
         QCOMPARE(res.tracks, (QStringList{QStringLiteral("bass"), QStringLiteral("drums")}));
         QCOMPARE(res.gainDb, 0.0);

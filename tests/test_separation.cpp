@@ -2,6 +2,7 @@
 // points to a folder with htdemucs_6s.yaml and its .safetensors.
 
 #include "audio_io.h"
+#include "beats.h"
 #include "separation.h"
 #include "stem_cache.h"
 
@@ -109,11 +110,17 @@ private Q_SLOTS:
         writeFlac(song, testMix(9));
         const QString dir = cacheDirFor(song, DefaultModel, tmp.filePath(QStringLiteral("stems")));
         QStringList messages;
+        // The real beat model with BTG_BEAT_MODEL, else the stub detector.
+        const QString beatModel = qEnvironmentVariable("BTG_BEAT_MODEL");
+        const BeatDetectFn detect = [beatModel](const AudioBuffer &mix, const ProgressFn &p, const CancelFlag *c) {
+            return beatModel.isEmpty() ? stubBeats(mix) : detectBeats(mix, beatModel, p, c);
+        };
         separateToCache(song, dir, qEnvironmentVariable("BTG_MODEL_DIR"), DefaultModel, {4, 0},
                         [&](std::optional<double>, const QString &m) {
                             if (messages.isEmpty() || messages.last() != m)
                                 messages << m;
-                        });
+                        },
+                        nullptr, detect);
         QVERIFY(isCached(dir));
         QVERIFY(readBeatsFile(QDir(dir).filePath(BeatsFileName)));
         QCOMPARE(messages.first(), QStringLiteral("Loading audio…"));
