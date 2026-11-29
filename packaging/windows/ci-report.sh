@@ -7,7 +7,7 @@
 #   packaging/windows/ci-report.sh LOG BUILD_DIR
 
 log=$1
-build=$2
+build=$(cd "$2" && pwd)
 
 annotate() { # TITLE TEXT
     local text=${2:0:3500}
@@ -23,11 +23,11 @@ if [[ -z $failed ]]; then
 fi
 
 while read -r test kind; do
-    # Its output in the log: from its status line to the next one.
-    out=$(awk -v t="$test" '$0 ~ ("Test +#[0-9]+: " t " ") { p = 1; print; next } /^ *[0-9]+\/[0-9]+ Test +#/ { p = 0 } p' "$log")
-    annotate "$test ($kind)" "$(grep -E 'Test +#|FAIL!|QFATAL|QWARN|Loc:|Actual|Expected|Uncaught|exception|Totals' <<<"$out" | head -n 40)"
+    exe=$build/tests/$test.exe
+    # Rerun on its own (under ctest on Windows its output did not reach the log).
+    out=$(cd "$build/tests" && QT_QPA_PLATFORM=offscreen timeout 900 "$exe" 2>&1)
+    annotate "$test ($kind)" "$(grep -E 'FAIL!|QFATAL|QWARN|QCRITICAL|Loc:|Actual|Expected|Uncaught|xception|Totals|crash' <<<"$out" | head -n 40)"
     if [[ $kind == Exception || $kind == SEGFAULT ]]; then
-        exe=$build/tests/$test.exe
         # Every throw with a short backtrace, then where it crashed: the last
         # throws before the end are the culprit.
         gdbscript=$(mktemp)
@@ -35,6 +35,6 @@ while read -r test kind; do
             'bt 6' 'continue' 'end' 'run' 'bt 20' >"$gdbscript"
         trace=$(cd "$build/tests" && QT_QPA_PLATFORM=offscreen timeout 300 gdb -batch -nx -x "$gdbscript" \
             --args "$exe" -nocrashhandler 2>&1 | grep -vE '^PASS|^\[|^Thread|^warning' | tail -n 45)
-        annotate "$test: where it throws (gdb)" "$trace"
+        annotate "$test: where it throws (gdb)" "${trace:-(no output from gdb)}"
     fi
 done <<<"$failed"
