@@ -1,0 +1,192 @@
+# Windows: the C++ app built with MSYS2 (UCRT64), the tests (with both models),
+# and the installer installed, started and uninstalled on a clean runner.
+# Pushing a tag cpp-v<version> (e.g. cpp-v0.1.0) also publishes the installer
+# as a GitHub pre-release, once all of that has passed. (The Python version's
+# releases, on main, use tags v<version>.)
+name: Windows (C++)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (MSYS2 UCRT64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      # The app's cache (models) in a folder kept between runs; the model tests use it.
+      XDG_CACHE_HOME: ${{ runner.temp }}\btg-cache
+      BTG_MODEL_DIR: ${{ runner.temp }}\btg-cache\backing-track-generator-cpp\models\htdemucs_6s
+      BTG_BEAT_MODEL: ${{ runner.temp }}\btg-cache\backing-track-generator-cpp\models\beat_this\final0.ckpt
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-libsndfile
+            mingw-w64-ucrt-x86_64-portaudio
+            mingw-w64-ucrt-x86_64-nsis
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\btg-cache
+          key: btg-models-v1
+
+      - name: Build
+        run: |
+          set -o pipefail
+          cmake -S . -B build-windows/app -G Ninja -DCMAKE_BUILD_TYPE=Release 2>&1 | tee -a build.log
+          cmake --build build-windows/app 2>&1 | tee -a build.log
+
+      - name: Separate and detect beats with the real models (downloaded by the app's code on first use)
+        run: |
+          set -o pipefail
+          {
+            build-windows/app/tools/btg-separate tests/data/beat_input.flac "$RUNNER_TEMP/stems"
+            ls -l "$RUNNER_TEMP/stems"
+            build-windows/app/tools/btg-beats tests/data/beat_input.flac | tail -3
+          } 2>&1 | tee -a build.log
+
+      - name: Test and build the installer
+        run: |
+          set -o pipefail
+          packaging/windows/build.sh build-windows 2>&1 | tee -a build.log
+
+      - name: Report errors
+        if: failure()
+        run: |
+          # As annotations: the first error lines of the log.
+          grep -E 'error|Error|FAIL|failed|undefined reference|cannot' build.log | grep -v '^ *[0-9]*% tests' \
+            | head -n 10 | sed 's/^/::error::/' || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: build-log
+          path: build.log
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-installer
+          path: build-windows/*-Setup.exe
+          if-no-files-found: error
+          compression-level: 0  # already LZMA-compressed
+
+  test-installer:
+    name: Install, start, uninstall (clean Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-installer
+          path: dist
+
+      - name: Install silently
+        run: |
+          $setup = Get-ChildItem dist\*-Setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Benjis Backing Track Generator'
+          "INSTDIR=$dir" >> $env:GITHUB_ENV
+          foreach ($f in 'app\backing-track-generator.exe', 'app\qt.conf', 'app\plugins\platforms\qwindows.dll',
+                         'app\plugins\tls\qschannelbackend.dll', 'app\LICENSE.txt', 'uninstall.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "missing $f" }
+          }
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Benji's Backing Track Generator.lnk"
+          if (-not (Test-Path -LiteralPath $lnk)) { throw "no Start menu shortcut" }
+          Get-ChildItem (Join-Path $dir 'app') | Format-Table Name, Length
+
+      - name: Start the program and check its window
+        run: |
+          $exe = Join-Path $env:INSTDIR 'app\backing-track-generator.exe'
+          $p = Start-Process $exe -PassThru
+          $title = ''
+          for ($i = 0; $i -lt 30 -and -not $p.HasExited; $i++) {
+            Start-Sleep 1
+            $p.Refresh()
+            $title = $p.MainWindowTitle
+            if ($title) { break }
+          }
+          if ($p.HasExited) { throw "the program exited (code $($p.ExitCode)): a missing DLL or plugin?" }
+          if ($title -notmatch "Benji's Backing Track Generator") { throw "no main window (title: '$title')" }
+          "window: $title"
+          Start-Sleep 3
+          if ($p.HasExited) { throw "the program exited after showing its window (code $($p.ExitCode))" }
+          Stop-Process -Id $p.Id
+          $settings = Join-Path $env:APPDATA 'backing-track-generator-cpp'
+          "settings folder: $settings ($(Test-Path $settings))"
+
+      - name: Uninstall silently
+        run: |
+          # The NSIS uninstaller copies itself to %TEMP% and returns at once: wait for it.
+          Start-Process (Join-Path $env:INSTDIR 'uninstall.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path $env:INSTDIR); $i++) { Start-Sleep 1 }
+          if (Test-Path $env:INSTDIR) { Get-ChildItem -Recurse $env:INSTDIR | Select-Object -First 20; throw "install folder left behind" }
+          $lnk = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Benji's Backing Track Generator.lnk"
+          if (Test-Path -LiteralPath $lnk) { throw "Start menu shortcut left behind" }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\eu.beniamino.benjisbtg') { throw "uninstall entry left behind" }
+
+  release:
+    name: Publish pre-release
+    if: startsWith(github.ref, 'refs/tags/cpp-v')
+    needs: [build, test-installer]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # create the release and upload the installer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-installer
+          path: dist
+      - name: Check the tag against the app version, and get its changelog
+        run: |
+          version=$(sed -n 's/^project(backing_track_generator VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [[ "$GITHUB_REF_NAME" != "cpp-v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in CMakeLists.txt"
+            exit 1
+          fi
+          ls dist/BenjisBackingTrackGenerator-$version-Setup.exe
+          # The release notes: the "## <version>" section of CHANGELOG.md.
+          awk -v v="$version" '/^## / { if (found) exit; found = ($2 == v); next } found' \
+            CHANGELOG.md > release-notes.md
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::error::CHANGELOG.md has no \"## $version\" section (or it is empty)"
+            exit 1
+          fi
+          cat release-notes.md
+      - name: Create the pre-release (or update its installer and notes when re-run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A pre-release: the Python version's latest release stays the "Latest" one.
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*-Setup.exe --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" dist/*-Setup.exe --prerelease \
+              --title "Benji's Backing Track Generator ${GITHUB_REF_NAME#cpp-v} (C++)" \
+              --notes-file release-notes.md --verify-tag
+          fi
