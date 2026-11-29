@@ -48,7 +48,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libsndfile
             mingw-w64-ucrt-x86_64-portaudio
             mingw-w64-ucrt-x86_64-nsis
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}\btg-cache
           key: btg-models-v1
@@ -76,9 +76,17 @@ jobs:
       - name: Report errors
         if: failure()
         run: |
-          # As annotations: the first error lines of the log.
-          grep -E 'error|Error|FAIL|failed|undefined reference|cannot' build.log | grep -v '^ *[0-9]*% tests' \
-            | head -n 10 | sed 's/^/::error::/' || true
+          # As one annotation (readable without signing in): the output of the
+          # failing tests, or else the first error lines of the log.
+          report=$(awk '/\*\*\*(Failed|Exception)|Timeout|Not Run/ { p = 1 } /^ *[0-9]+\/[0-9]+ Test +#/ && !/\*\*\*|Timeout/ { p = 0 } p' build.log)
+          report+=$'\n'$(sed -n '/tests FAILED/,$p' build.log)
+          if [[ -z ${report//[[:space:]]/} ]]; then
+            report=$(grep -E 'error|Error|FAIL|undefined reference|cannot' build.log | head -n 40)
+          fi
+          report=${report:0:30000}
+          report=${report//'%'/'%25'}
+          report=${report//$'\r'/}
+          echo "::error title=Failures::${report//$'\n'/'%0A'}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
