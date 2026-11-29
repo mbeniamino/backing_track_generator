@@ -22,15 +22,18 @@ jobs:
     name: Build and test (MSYS2 UCRT64)
     runs-on: windows-latest
     timeout-minutes: 60
-    env:
-      # The app's cache (models) in a folder kept between runs; the model tests use it.
-      XDG_CACHE_HOME: ${{ runner.temp }}\btg-cache
-      BTG_MODEL_DIR: ${{ runner.temp }}\btg-cache\backing-track-generator-cpp\models\htdemucs_6s
-      BTG_BEAT_MODEL: ${{ runner.temp }}\btg-cache\backing-track-generator-cpp\models\beat_this\final0.ckpt
     defaults:
       run:
         shell: msys2 {0}
     steps:
+      - name: Cache folder for the models
+        shell: pwsh
+        run: |
+          # The app's cache (models) in a folder kept between runs; the model tests use it.
+          $c = Join-Path $env:RUNNER_TEMP 'btg-cache'
+          "XDG_CACHE_HOME=$c" >> $env:GITHUB_ENV
+          "BTG_MODEL_DIR=$c\backing-track-generator-cpp\models\htdemucs_6s" >> $env:GITHUB_ENV
+          "BTG_BEAT_MODEL=$c\backing-track-generator-cpp\models\beat_this\final0.ckpt" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
