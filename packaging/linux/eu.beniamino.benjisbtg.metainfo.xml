@@ -28,7 +28,7 @@
   </description>
   <url type="homepage">https://github.com/mbeniamino/backing_track_generator</url>
   <url type="bugtracker">https://github.com/mbeniamino/backing_track_generator/issues</url>
-  <url type="vcs-browser">https://github.com/mbeniamino/backing_track_generator/tree/cpp-port</url>
+  <url type="vcs-browser">https://github.com/mbeniamino/backing_track_generator</url>
   <launchable type="desktop-id">eu.beniamino.benjisbtg.desktop</launchable>
   <provides>
     <binary>backing-track-generator</binary>
@@ -55,9 +55,14 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-11-29">
+      <description>
+        <p>The C++ version replaces the Python version: a single native program, with the same features and file formats.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-29">
       <description>
-        <p>First release of the C++ version.</p>
+        <p>First release of the C++ version (pre-release).</p>
       </description>
     </release>
   </releases>

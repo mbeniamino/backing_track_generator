@@ -4,9 +4,11 @@ A desktop app that turns a song into a backing track: it splits the audio into
 instrument/voice tracks, lets you mute, solo, loop, transpose them and change their speed, and
 saves the result as a project or renders it to a single audio file.
 
-Application id `eu.beniamino.benjisbtg`. This is the C++ version of the Python app (the `main` branch of
-[this repository](https://github.com/mbeniamino/backing_track_generator)): same
-features and file formats, no Python or PyTorch. A single native program.
+Application id `eu.beniamino.benjisbtg`. A single native program in C++: no
+Python or PyTorch. It replaces the Python version (up to 0.2.0), which is
+deprecated and kept on the
+[`python` branch](https://github.com/mbeniamino/backing_track_generator/tree/python);
+the file formats are the same.
 
 - **Separation** with [Demucs](https://github.com/facebookresearch/demucs)
   (`htdemucs_6s`: vocals, guitar, piano, bass, drums, other), running locally
@@ -112,8 +114,8 @@ cache and models: `%LOCALAPPDATA%\backing-track-generator-cpp`.
 It is built with MSYS2 (UCRT64) by `packaging/windows/build.sh`, which lists
 the packages it needs; the `Windows (C++)` GitHub workflow builds it, runs the
 tests (with both models), installs, starts and uninstalls it on a clean
-Windows, and on a tag `cpp-v<version>` publishes it as a pre-release with the
-notes from `CHANGELOG.md`.
+Windows, and on a tag `v<version>` publishes it as a release with the notes
+from `CHANGELOG.md`.
 
 ## Running
 

@@ -1,8 +1,8 @@
 # Windows: the C++ app built with MSYS2 (UCRT64), the tests (with both models),
 # and the installer installed, started and uninstalled on a clean runner.
-# Pushing a tag cpp-v<version> (e.g. cpp-v0.1.0) also publishes the installer
-# as a GitHub pre-release, once all of that has passed. (The Python version's
-# releases, on main, use tags v<version>.)
+# Pushing a tag v<version> (e.g. v0.3.0) also publishes the installer as a
+# GitHub Release, once all of that has passed. (The Python version, up to
+# 0.2.0, is on the python branch.)
 name: Windows (C++)
 
 on:
@@ -149,8 +149,8 @@ jobs:
           if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\eu.beniamino.benjisbtg') { throw "uninstall entry left behind" }
 
   release:
-    name: Publish pre-release
-    if: startsWith(github.ref, 'refs/tags/cpp-v')
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: [build, test-installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -165,7 +165,7 @@ jobs:
       - name: Check the tag against the app version, and get its changelog
         run: |
           version=$(sed -n 's/^project(backing_track_generator VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          if [[ "$GITHUB_REF_NAME" != "cpp-v$version" ]]; then
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
             echo "::error::Tag $GITHUB_REF_NAME does not match version $version in CMakeLists.txt"
             exit 1
           fi
@@ -178,16 +178,15 @@ jobs:
             exit 1
           fi
           cat release-notes.md
-      - name: Create the pre-release (or update its installer and notes when re-run)
+      - name: Create the release (or update its installer and notes when re-run)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A pre-release: the Python version's latest release stays the "Latest" one.
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist/*-Setup.exe --clobber
             gh release edit "$GITHUB_REF_NAME" --notes-file release-notes.md
           else
-            gh release create "$GITHUB_REF_NAME" dist/*-Setup.exe --prerelease \
-              --title "Benji's Backing Track Generator ${GITHUB_REF_NAME#cpp-v} (C++)" \
+            gh release create "$GITHUB_REF_NAME" dist/*-Setup.exe \
+              --title "Benji's Backing Track Generator ${GITHUB_REF_NAME#v}" \
               --notes-file release-notes.md --verify-tag
           fi

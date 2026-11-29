@@ -231,7 +231,9 @@ tests/                    # QtTest, ported from the Python tests
    NSIS installer, per user, beside the Python version; 24 MB) by the
    `Windows (C++)` workflow, which runs the tests with both models, installs,
    starts and uninstalls the program on a clean runner, and publishes a tag
-   `cpp-v<version>` as a pre-release (cpp-v0.1.0 published). Found on the
+   `cpp-v<version>` as a pre-release (cpp-v0.1.0 published; from 0.3.0, when
+   the C++ version replaced the Python one on main, tags `v<version>` and
+   normal releases; the Python version is on the `python` branch). Found on the
    way: renders failed on Windows (QTemporaryFile::close() keeps the file
    open, and Windows can't rename an open file); the separation test, skipped
    without the model, had not passed a beat detector since milestone 7.
