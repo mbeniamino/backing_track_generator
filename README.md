@@ -101,7 +101,19 @@ as the build system's (built on Arch today: glibc 2.44, as even `sinh` and
 `atan2f` got new symbol versions there), and libstdc++ from GCC 13 or newer:
 for a release, build it on the oldest distribution it should run on.
 
-Windows: not yet.
+### Windows
+
+The installer (`BenjisBackingTrackGenerator-<version>-Setup.exe`, on the
+[releases page](https://github.com/mbeniamino/backing_track_generator/releases))
+installs per user, without administrator rights, next to the Python version
+if that is installed. Settings: `%APPDATA%\backing-track-generator-cpp`;
+cache and models: `%LOCALAPPDATA%\backing-track-generator-cpp`.
+
+It is built with MSYS2 (UCRT64) by `packaging/windows/build.sh`, which lists
+the packages it needs; the `Windows (C++)` GitHub workflow builds it, runs the
+tests (with both models), installs, starts and uninstalls it on a clean
+Windows, and on a tag `cpp-v<version>` publishes it as a pre-release with the
+notes from `CHANGELOG.md`.
 
 ## Running
 

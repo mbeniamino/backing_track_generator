@@ -227,7 +227,15 @@ tests/                    # QtTest, ported from the Python tests
    Pdf/Svg) dropped; appimagetool's AppStream check fails on any warning
    (then: the missing homepage): skipped (`--no-appstream`). 47 MB. The AppDir starts and
    shows its window on headless Weston, both Wayland (xdg-shell) and X11
-   (Xwayland). Not done: Windows; a portable
+   (Xwayland). Windows (then): built with MSYS2 UCRT64 (`packaging/windows/build.sh`,
+   NSIS installer, per user, beside the Python version; 24 MB) by the
+   `Windows (C++)` workflow, which runs the tests with both models, installs,
+   starts and uninstalls the program on a clean runner, and publishes a tag
+   `cpp-v<version>` as a pre-release (cpp-v0.1.0 published). Found on the
+   way: renders failed on Windows (QTemporaryFile::close() keeps the file
+   open, and Windows can't rename an open file); the separation test, skipped
+   without the model, had not passed a beat detector since milestone 7.
+   Not done: a portable
    AppImage build on an old distribution (the AppImage needs the build
    system's glibc or newer).
 
