@@ -48,6 +48,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libsndfile
             mingw-w64-ucrt-x86_64-portaudio
             mingw-w64-ucrt-x86_64-nsis
+            mingw-w64-ucrt-x86_64-gdb
       - uses: actions/cache@v5
         with:
           path: ${{ runner.temp }}\btg-cache
@@ -75,18 +76,7 @@ jobs:
 
       - name: Report errors
         if: failure()
-        run: |
-          # As one annotation (readable without signing in): the output of the
-          # failing tests, or else the first error lines of the log.
-          report=$(awk '/\*\*\*(Failed|Exception)|Timeout|Not Run/ { p = 1 } /^ *[0-9]+\/[0-9]+ Test +#/ && !/\*\*\*|Timeout/ { p = 0 } p' build.log)
-          report+=$'\n'$(sed -n '/tests FAILED/,$p' build.log)
-          if [[ -z ${report//[[:space:]]/} ]]; then
-            report=$(grep -E 'error|Error|FAIL|undefined reference|cannot' build.log | head -n 40)
-          fi
-          report=${report:0:30000}
-          report=${report//'%'/'%25'}
-          report=${report//$'\r'/}
-          echo "::error title=Failures::${report//$'\n'/'%0A'}"
+        run: packaging/windows/ci-report.sh build.log build-windows/app
       - uses: actions/upload-artifact@v7
         if: always()
         with:
