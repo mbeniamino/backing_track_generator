@@ -37,6 +37,8 @@
 #include <QVBoxLayout>
 
 #include <cmath>
+#include <chrono>
+#include <random>
 
 namespace btg::live {
 
@@ -44,6 +46,26 @@ namespace {
 
 constexpr int TickMs = 40;
 constexpr int InputGainMaxDb = 30;
+constexpr double AutoDelay = MinDelayS - 0.1; // the delay setting's lowest value
+
+// The time this computer takes to separate a segment.
+double measureSegment(SegmentSeparator &separator, const PipelineConfig &config, const CancelFlag *cancel)
+{
+    std::minstd_rand random(1);
+    std::uniform_real_distribution<float> noise(-0.1f, 0.1f);
+    std::vector<float> in(std::size_t(config.segmentFrames) * 2);
+    for (float &v : in)
+        v = noise(random);
+    const int used = config.hop + config.crossfade;
+    double best = 1e9;
+    // The first is slower: the memory is new, and the processor may be idling.
+    for (int i = 0; i < 3; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        separator.run(in.data(), config.segmentFrames - config.context - used, used, cancel);
+        best = std::min(best, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+    return best;
+}
 
 QLabel *caption(const QString &text)
 {
@@ -249,23 +271,25 @@ QWidget *LiveWindow::buildSongs()
     head->addWidget(up);
     head->addWidget(caption(QStringLiteral("DELAY")));
     m_delay = new QDoubleSpinBox;
-    m_delay->setRange(MinDelayS, MaxDelayS);
-    m_delay->setSingleStep(0.5);
+    m_delay->setRange(AutoDelay, MaxDelayS);
+    m_delay->setSpecialValueText(QStringLiteral("auto"));
+    m_delay->setSingleStep(0.1);
     m_delay->setDecimals(1);
     m_delay->setSuffix(QStringLiteral(" s"));
-    m_delay->setValue(DefaultDelayS);
+    m_delay->setValue(AutoDelay);
     m_delay->setKeyboardTracking(false);
-    m_delay->setToolTip(QStringLiteral("How long after a player the separated sound comes out. Too short for this "
+    m_delay->setToolTip(QStringLiteral("How long after a player the separated sound comes out (auto: as short as "
+                                       "this computer can, measured at the start). Too short for this "
                                        "computer: the sound is interrupted, and the delay grows by itself."));
-    connect(m_delay, &QDoubleSpinBox::valueChanged, this, [this](double v) {
+    connect(m_delay, &QDoubleSpinBox::valueChanged, this, [this] {
         if (m_songs)
-            m_songs->setDelay(v);
+            m_songs->setDelay(chosenDelay());
     });
     head->addWidget(m_delay);
     auto *resync = smallButton(QStringLiteral("Resync"), QStringLiteral("Return to the chosen delay"));
     connect(resync, &QToolButton::clicked, this, [this] {
         if (m_songs)
-            m_songs->setDelay(m_delay->value());
+            m_songs->setDelay(chosenDelay());
     });
     head->addWidget(resync);
     grid->addLayout(head, 0, 0, 1, 6);
@@ -529,7 +553,7 @@ void LiveWindow::start()
         ready(m_songs);
         return;
     }
-    // The model and the buffers of every worker (2-3 GB) take a moment.
+    // The model and the buffers take a moment.
     struct Result
     {
         std::shared_ptr<SongPipeline> songs;
@@ -539,7 +563,6 @@ void LiveWindow::start()
     m_loading = cancel;
     setBusy(QStringLiteral("Loading the separation model…"));
     PipelineConfig config;
-    config.delayS = m_delay->value();
     QPointer<LiveWindow> self(this);
     auto work = [result, cancel, config, self]() mutable {
         const QString dir = ensureModel(
@@ -556,16 +579,15 @@ void LiveWindow::start()
             },
             cancel.get());
         auto model = std::make_shared<const SeparationModel>(dir);
-        auto separators = std::make_shared<std::vector<std::unique_ptr<SegmentSeparator>>>();
-        for (int i = 0; i < config.workers; ++i) {
-            checkCancel(cancel.get());
-            separators->push_back(std::make_unique<SegmentSeparator>(model));
-        }
+        checkCancel(cancel.get());
+        auto separator =
+            std::make_shared<SegmentSeparator>(model, SegmentSeparator::defaultThreads(), lowerPriority);
         config.stems = model->sources();
         config.segmentFrames = SegmentSeparator::segmentFrames();
+        tune(config, measureSegment(*separator, config, cancel.get()));
         result->songs = std::make_shared<SongPipeline>(
-            config, [separators](int worker, const float *in, int first, int n, const CancelFlag *stop) {
-                return (*separators)[worker]->run(in, first, n, stop);
+            config, [separator](int, const float *in, int first, int n, const CancelFlag *stop) {
+                return separator->run(in, first, n, stop);
             });
     };
     runInBackground(this, work, [this, result, cancel](const QString &error) {
@@ -580,12 +602,18 @@ void LiveWindow::start()
     });
 }
 
+double LiveWindow::chosenDelay() const
+{
+    return m_delay->value() < MinDelayS ? m_songs->configuredDelay() : m_delay->value();
+}
+
 void LiveWindow::ready(std::shared_ptr<SongPipeline> songs)
 {
     m_songs = std::move(songs);
     m_errorShown = false;
     applyStems();
     m_songs->setSemitones(m_semitones->value());
+    m_songs->setDelay(chosenDelay());
     applyInput();
     try {
         m_audio->start(m_output->currentData().toString(), m_songs, m_chain);
@@ -899,7 +927,7 @@ void LiveWindow::tick()
             text += QStringLiteral(" · interrupted %1×").arg(n);
         m_songInfo->setText(text);
         m_songInfo->setToolTip(QStringLiteral("The last 7.8 s segment took %1 s to separate.")
-                                   .arg(m_songs->segmentSeconds(), 0, 'f', 1));
+                                   .arg(m_songs->segmentSeconds(), 0, 'f', 2));
         if (const QString e = m_songs->error(); !e.isEmpty() && !m_errorShown) {
             m_errorShown = true;
             statusBar()->showMessage(e);
@@ -916,7 +944,7 @@ void LiveWindow::loadSettings()
         m_saved = QJsonDocument::fromJson(f.readAll()).object();
     auto number = [this](const char *key, double def) { return m_saved.value(QLatin1String(key)).toDouble(def); };
     m_semitones->setValue(int(number("semitones", 0)));
-    m_delay->setValue(number("delay", DefaultDelayS));
+    m_delay->setValue(number("songDelay", AutoDelay));
     m_master->setValue(int(number("volume", 0)));
     m_inputGain->setValue(int(number("input_gain", 0)));
     m_inputLevel->setValue(int(number("input_level", 0)));
@@ -964,7 +992,7 @@ void LiveWindow::saveSettings()
         {QStringLiteral("channel"), m_channel->count() ? m_channel->currentData().toInt() : -1},
         {QStringLiteral("block"), m_block->currentData().toInt()},
         {QStringLiteral("semitones"), m_semitones->value()},
-        {QStringLiteral("delay"), m_delay->value()},
+        {QStringLiteral("songDelay"), m_delay->value()},
         {QStringLiteral("volume"), m_master->value()},
         {QStringLiteral("input_gain"), m_inputGain->value()},
         {QStringLiteral("input_level"), m_inputLevel->value()},

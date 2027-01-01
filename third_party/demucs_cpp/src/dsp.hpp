@@ -1,5 +1,6 @@
 // From demucs.cpp (https://github.com/sevagh/demucs.cpp, MIT License,
-// Copyright (c) 2023 Sevag H), unmodified. See ../README.md.
+// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: the spectra
+// are read and written where the model has them. See ../README.md.
 
 #ifndef DSP_HPP
 #define DSP_HPP
@@ -20,44 +21,23 @@ const int FFT_WINDOW_SIZE = 4096;
 
 const int FFT_HOP_SIZE = 1024; // 25% hop i.e. 75% overlap
 
+// The STFT of a padded segment (2 x n_samples), as Demucs computes it: frames
+// of FFT_WINDOW_SIZE samples every FFT_HOP_SIZE, scaled by
+// 1 / sqrt(FFT_WINDOW_SIZE), as "complex as channels" tensors. (Upstream also
+// computes two frames more on each side, which the model doesn't use.)
 struct stft_buffers
 {
     int nb_frames;
-    int nb_bins;
-    int pad;
+    std::vector<float> window;
+    // sum of the squared windows, counting the two frames on each side
+    std::vector<float> normalized_window;
+    Eigen::MatrixXf waveforms; // (padded samples, 2 * sources)
 
-    Eigen::MatrixXf waveform;
-
-    const std::vector<float> window;
-    const std::vector<float> normalized_window;
-
-    std::vector<float> pad_start;
-    std::vector<float> pad_end;
-    std::vector<float> padded_waveform_mono_in;
-    std::vector<float> padded_waveform_mono_out;
-    std::vector<float> windowed_waveform_mono;
-
-    std::vector<std::vector<std::complex<float>>> complex_spec_mono;
-
-    Eigen::Tensor3dXcf spec;
-
-    // constructor for stft_buffers that takes some parameters
-    // to hint at the sizes of the buffers
     explicit stft_buffers(int n_samples)
-        : nb_frames(n_samples / FFT_HOP_SIZE + 1),
-          nb_bins(FFT_WINDOW_SIZE / 2 + 1), pad(FFT_WINDOW_SIZE / 2),
-          waveform(Eigen::MatrixXf(2, n_samples)),
+        : nb_frames((n_samples - FFT_WINDOW_SIZE) / FFT_HOP_SIZE + 1),
           window(init_const_hann_window()),
-          normalized_window(init_const_normalized_window(window, nb_frames)),
-          pad_start(std::vector<float>(pad)), pad_end(std::vector<float>(pad)),
-          padded_waveform_mono_in(
-              std::vector<float>(n_samples + FFT_WINDOW_SIZE)),
-          padded_waveform_mono_out(
-              std::vector<float>(n_samples + FFT_WINDOW_SIZE)),
-          windowed_waveform_mono(std::vector<float>(FFT_WINDOW_SIZE)),
-          complex_spec_mono(std::vector<std::vector<std::complex<float>>>(
-              nb_frames, std::vector<std::complex<float>>(nb_bins))),
-          spec(Eigen::Tensor3dXcf(2, nb_bins, nb_frames)){};
+          normalized_window(
+              init_const_normalized_window(window, nb_frames + 4)){};
 
     static std::vector<float> init_const_hann_window()
     {
@@ -103,8 +83,18 @@ struct stft_buffers
     }
 };
 
-void stft(struct stft_buffers &stft_buf);
-void istft(struct stft_buffers &stft_buf);
+// waveform: (2, n_samples) -> x: (left re, left im, right re, right im; bins
+// 0 .. FFT_WINDOW_SIZE / 2 - 1; frames)
+void stft(const stft_buffers &stft_buf, const Eigen::MatrixXf &waveform,
+          Eigen::Tensor3dXf &x);
+
+// x: (4 * sources, bins, frames), as above for each source, multiplied by
+// `scale` and with `offset` added -> stft_buf.waveforms: left and right of each
+// source. x may be only the end of the spectrogram, from `first_frame` on, and
+// the waveforms then start there too: their first FFT_WINDOW_SIZE -
+// FFT_HOP_SIZE samples are incomplete.
+void istft(stft_buffers &stft_buf, const Eigen::Tensor3dXf &x, int first_frame,
+           float scale, float offset);
 
 } // namespace demucscpp
 

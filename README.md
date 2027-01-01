@@ -13,7 +13,7 @@ the file formats are the same.
 - **Separation** with [Demucs](https://github.com/facebookresearch/demucs)
   (`htdemucs_6s`: vocals, guitar, piano, bass, drums, other), running locally
   on the CPU with code from [demucs.cpp](https://github.com/sevagh/demucs.cpp)
-  (about 30 s for a 4-minute song on a 12-core CPU). The model is downloaded
+  (about 15-20 s for a 4-minute song on a 12-core CPU). The model is downloaded
   on first use.
 - **Transposition** by ±12 semitones without changing tempo, and **speed**
   from 50 % to 150 % without changing pitch, with a built-in phase vocoder
@@ -200,12 +200,13 @@ app crash).
   for everything you hear. While the app runs the volume keys set it too: the
   app's sink shows the device's volume, and passes the songs on at full level.
 - **What's playing:** mute, solo and volume of each instrument (immediate) and
-  transposition by ±12 semitones. The separated sound comes out about 7 s after
-  the player's: pausing or skipping is heard that much later, and a video's
-  picture is ahead of its sound. The delay can be changed; if the computer
-  can't keep up, the sound is interrupted and the delay grows by itself.
-  Separating keeps about 5 cores busy and takes about 3 GB of memory (nothing
-  is separated in silence).
+  transposition by ±12 semitones. The separated sound comes out about 2 s after
+  the player's (on a 12-core CPU; more on slower ones): pausing or skipping is
+  heard that much later, and a video's picture is ahead of its sound. *Auto*
+  is the shortest delay that is safe for the computer, measured at the start;
+  with a shorter one, or if the computer can't keep up, the sound is
+  interrupted and the delay grows by itself. Separating keeps about 5 cores
+  busy and takes about 1.5 GB of memory (nothing is separated in silence).
 - **Your input:** a microphone or instrument, one channel or stereo, through a
   chain of LV2 effects, mixed with the songs in the output device. It doesn't
   go through the separation: the app adds no latency to the sound card's.

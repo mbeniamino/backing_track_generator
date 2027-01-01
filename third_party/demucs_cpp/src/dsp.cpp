@@ -1,188 +1,102 @@
-// From demucs.cpp (https://github.com/sevagh/demucs.cpp, MIT License,
-// Copyright (c) 2023 Sevag H), unmodified. See ../README.md.
+// Derived from demucs.cpp (https://github.com/sevagh/demucs.cpp, MIT License,
+// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: rewritten
+// for speed, parallel over the frames. See ../README.md.
 
 #include "dsp.hpp"
+#include "team.hpp"
 #include <algorithm>
 #include <cmath>
-#include <cstdlib>
-#include <iostream>
-#include <memory>
-#include <string>
+#include <complex>
 #include <unsupported/Eigen/FFT>
 #include <vector>
 
-// forward declaration of inner stft
-void stft_inner(struct demucscpp::stft_buffers &stft_buf,
-                Eigen::FFT<float> &cfg);
-
-void istft_inner(struct demucscpp::stft_buffers &stft_buf,
-                 Eigen::FFT<float> &cfg);
-
-// reflect padding
-void pad_signal(struct demucscpp::stft_buffers &stft_buf)
+namespace
 {
-    // copy from stft_buf.padded_waveform_mono_in+pad into stft_buf.pad_start,
-    // stft_buf.pad_end
-    std::copy_n(stft_buf.padded_waveform_mono_in.begin() + stft_buf.pad,
-                stft_buf.pad, stft_buf.pad_start.begin());
-    std::copy_n(stft_buf.padded_waveform_mono_in.end() - 2 * stft_buf.pad,
-                stft_buf.pad, stft_buf.pad_end.begin());
 
-    std::reverse(stft_buf.pad_start.begin(), stft_buf.pad_start.end());
-    std::reverse(stft_buf.pad_end.begin(), stft_buf.pad_end.end());
+using namespace demucscpp;
 
-    // copy stft_buf.pad_start into stft_buf.padded_waveform_mono_in
-    std::copy_n(stft_buf.pad_start.begin(), stft_buf.pad,
-                stft_buf.padded_waveform_mono_in.begin());
+constexpr int BINS = FFT_WINDOW_SIZE / 2;
+constexpr int OVERLAP_FRAMES = FFT_WINDOW_SIZE / FFT_HOP_SIZE - 1;
+// Frames per piece of work (at least OVERLAP_FRAMES, see istft).
+constexpr int FRAMES = 12;
 
-    // copy stft_buf.pad_end into stft_buf.padded_waveform_mono_in
-    std::copy_n(stft_buf.pad_end.begin(), stft_buf.pad,
-                stft_buf.padded_waveform_mono_in.end() - stft_buf.pad);
-}
-
-Eigen::FFT<float> get_fft_cfg()
+// Real transforms, unscaled, with half spectra. Each thread has its own, as
+// they have working buffers.
+Eigen::FFT<float> &fft()
 {
-    Eigen::FFT<float> cfg;
-
-    cfg.SetFlag(Eigen::FFT<float>::Speedy);
-    // cfg.SetFlag(Eigen::FFT<float>::HalfSpectrum);
-    // cfg.SetFlag(Eigen::FFT<float>::Unscaled);
-
+    thread_local Eigen::FFT<float> cfg(Eigen::FFT<float>::impl_type(),
+                                       Eigen::FFT<float>::Speedy);
     return cfg;
 }
 
-void demucscpp::stft(struct stft_buffers &stft_buf)
+} // namespace
+
+void demucscpp::stft(const stft_buffers &stft_buf,
+                     const Eigen::MatrixXf &waveform, Eigen::Tensor3dXf &x)
 {
-    // get the fft config
-    Eigen::FFT<float> cfg = get_fft_cfg();
-
-    /*****************************************/
-    /*  operate on each channel sequentially */
-    /*****************************************/
-
-    for (int channel = 0; channel < 2; ++channel)
+    const float scale = 1.0f / std::sqrt(float(FFT_WINDOW_SIZE));
+    parallel_chunks(stft_buf.nb_frames, FRAMES, [&](long from, long to)
     {
-        Eigen::VectorXf row_vec = stft_buf.waveform.row(channel);
-
-        std::copy_n(row_vec.data(), row_vec.size(),
-                    stft_buf.padded_waveform_mono_in.begin() + stft_buf.pad);
-
-        // apply padding equivalent to center padding with center=True
-        // in torch.stft:
-        // https://pytorch.org/docs/stable/generated/torch.stft.html
-
-        // reflect pads stft_buf.padded_waveform_mono in-place
-        pad_signal(stft_buf);
-
-        // does forward fft on stft_buf.padded_waveform_mono, stores spectrum in
-        // complex_spec_mono
-        stft_inner(stft_buf, cfg);
-
-        for (int i = 0; i < stft_buf.nb_bins; ++i)
-        {
-            for (int j = 0; j < stft_buf.nb_frames; ++j)
+        std::vector<float> time(FFT_WINDOW_SIZE);
+        std::vector<std::complex<float>> spectrum(FFT_WINDOW_SIZE);
+        for (long frame = from; frame < to; ++frame)
+            for (int c = 0; c < 2; ++c)
             {
-                stft_buf.spec(channel, i, j) = stft_buf.complex_spec_mono[j][i];
+                const float *in = waveform.data() + 2 * frame * FFT_HOP_SIZE + c;
+                for (int i = 0; i < FFT_WINDOW_SIZE; ++i)
+                    time[i] = in[2 * i] * stft_buf.window[i];
+                fft().fwd(spectrum.data(), time.data(), FFT_WINDOW_SIZE);
+                float *out = &x(2 * c, 0, frame);
+                for (int bin = 0; bin < BINS; ++bin)
+                {
+                    out[4 * bin] = spectrum[bin].real() * scale;
+                    out[4 * bin + 1] = spectrum[bin].imag() * scale;
+                }
             }
-        }
-    }
+    });
 }
 
-void demucscpp::istft(struct stft_buffers &stft_buf)
+void demucscpp::istft(stft_buffers &stft_buf, const Eigen::Tensor3dXf &x,
+                      int first_frame, float scale, float offset)
 {
-    // get the fft config
-    Eigen::FFT<float> cfg = get_fft_cfg();
+    const int rows = x.dimension(0), outputs = rows / 2;
+    const int frames = x.dimension(2);
+    Eigen::MatrixXf &out = stft_buf.waveforms;
+    out.resize((frames + OVERLAP_FRAMES) * FFT_HOP_SIZE, outputs);
+    parallel_for(outputs, [&](int o) { out.col(o).setZero(); });
 
-    /*****************************************/
-    /*  operate on each channel sequentially */
-    /*****************************************/
+    // Neighbouring pieces overlap: first the even ones, then the odd ones.
+    const int pieces = (frames + FRAMES - 1) / FRAMES;
+    for (int odd = 0; odd < 2; ++odd)
+        parallel_for((pieces + 1 - odd) / 2, [&](int p)
+        {
+            const int from = (2 * p + odd) * FRAMES;
+            const int to = std::min(frames, from + FRAMES);
+            std::vector<float> time(FFT_WINDOW_SIZE);
+            // the last bin (Nyquist) is always 0
+            std::vector<std::complex<float>> spectrum(FFT_WINDOW_SIZE);
+            for (int frame = from; frame < to; ++frame)
+                for (int o = 0; o < outputs; ++o)
+                {
+                    const float *in = &x(2 * o, 0, frame);
+                    for (int bin = 0; bin < BINS; ++bin)
+                        spectrum[bin] = {in[rows * bin] * scale + offset,
+                                         in[rows * bin + 1] * scale + offset};
+                    fft().inv(time.data(), spectrum.data(), FFT_WINDOW_SIZE);
+                    float *dst = &out(long(frame) * FFT_HOP_SIZE, o);
+                    for (int i = 0; i < FFT_WINDOW_SIZE; ++i)
+                        dst[i] += time[i] * stft_buf.window[i];
+                }
+        });
 
-    for (int channel = 0; channel < 2; ++channel)
+    // undo the scaling of stft(), and the windows'
+    const float gain = 1.0f / std::sqrt(float(FFT_WINDOW_SIZE));
+    parallel_for(outputs, [&](int o)
     {
-        // Populate the nested vectors
-        for (int i = 0; i < stft_buf.nb_bins; ++i)
-        {
-            for (int j = 0; j < stft_buf.nb_frames; ++j)
-            {
-                stft_buf.complex_spec_mono[j][i] = stft_buf.spec(channel, i, j);
-            }
-        }
-
-        // does inverse fft on stft_buf.complex_spec_mono, stores waveform in
-        // padded_waveform_mono
-        istft_inner(stft_buf, cfg);
-
-        // copies waveform_mono into stft_buf.waveform past first pad samples
-        stft_buf.waveform.row(channel) = Eigen::Map<Eigen::MatrixXf>(
-            stft_buf.padded_waveform_mono_out.data() + stft_buf.pad, 1,
-            stft_buf.padded_waveform_mono_out.size() - FFT_WINDOW_SIZE);
-    }
-}
-
-void stft_inner(struct demucscpp::stft_buffers &stft_buf,
-                Eigen::FFT<float> &cfg)
-{
-    int frame_idx = 0;
-
-    // Loop over the waveform with a stride of hop_size
-    for (std::size_t start = 0;
-         start <=
-         stft_buf.padded_waveform_mono_in.size() - demucscpp::FFT_WINDOW_SIZE;
-         start += demucscpp::FFT_HOP_SIZE)
-    {
-        // Apply window and run FFT
-        for (int i = 0; i < demucscpp::FFT_WINDOW_SIZE; ++i)
-        {
-            stft_buf.windowed_waveform_mono[i] =
-                stft_buf.padded_waveform_mono_in[start + i] *
-                stft_buf.window[i];
-        }
-        cfg.fwd(stft_buf.complex_spec_mono[frame_idx],
-                stft_buf.windowed_waveform_mono);
-        // now scale stft_buf.complex_spec_mono[frame_idx] by 1.0f /
-        // sqrt(float(FFT_WINDOW_SIZE)))
-
-        for (int i = 0; i < demucscpp::FFT_WINDOW_SIZE / 2 + 1; ++i)
-        {
-            stft_buf.complex_spec_mono[frame_idx][i] *=
-                1.0f / sqrt(float(demucscpp::FFT_WINDOW_SIZE));
-        }
-        frame_idx++;
-    }
-}
-
-void istft_inner(struct demucscpp::stft_buffers &stft_buf,
-                 Eigen::FFT<float> &cfg)
-{
-    // clear padded_waveform_mono
-    std::fill(stft_buf.padded_waveform_mono_out.begin(),
-              stft_buf.padded_waveform_mono_out.end(), 0.0f);
-
-    // Loop over the input with a stride of (hop_size)
-    for (int start = 0; start < stft_buf.nb_frames * demucscpp::FFT_HOP_SIZE;
-         start += demucscpp::FFT_HOP_SIZE)
-    {
-        int frame_idx = start / demucscpp::FFT_HOP_SIZE;
-        // undo sqrt(nfft) scaling
-        for (int i = 0; i < demucscpp::FFT_WINDOW_SIZE / 2 + 1; ++i)
-        {
-            stft_buf.complex_spec_mono[frame_idx][i] *=
-                sqrt(float(demucscpp::FFT_WINDOW_SIZE));
-        }
-        // Run iFFT
-        cfg.inv(stft_buf.windowed_waveform_mono,
-                stft_buf.complex_spec_mono[frame_idx]);
-
-        // Apply window and add to output
-        for (int i = 0; i < demucscpp::FFT_WINDOW_SIZE; ++i)
-        {
-            // x[start+i] is the sum of squared window values
-            // https://github.com/librosa/librosa/blob/main/librosa/core/spectrum.py#L613
-            // 1e-8f is a small number to avoid division by zero
-            stft_buf.padded_waveform_mono_out[start + i] +=
-                stft_buf.windowed_waveform_mono[i] * stft_buf.window[i] * 1.0f /
-                float(demucscpp::FFT_WINDOW_SIZE) /
-                (stft_buf.normalized_window[start + i] + 1e-8f);
-        }
-    }
+        float *dst = out.data() + out.rows() * o;
+        const float *w = stft_buf.normalized_window.data() +
+                         (first_frame + 2) * FFT_HOP_SIZE;
+        for (long i = 0; i < out.rows(); ++i)
+            dst[i] *= gain / (w[i] + 1e-8f);
+    });
 }

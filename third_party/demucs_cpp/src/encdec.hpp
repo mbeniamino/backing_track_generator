@@ -30,7 +30,8 @@ void apply_time_encoder(const struct demucscpp::demucs_model &model,
 void apply_time_decoder(const struct demucscpp::demucs_model &model,
                         int decoder_idx, const Eigen::Tensor3dXf &xt_in,
                         Eigen::Tensor3dXf &xt_out,
-                        const Eigen::Tensor3dXf &skip);
+                        const Eigen::Tensor3dXf &skip,
+                        int out_length);
 } // namespace demucscpp
 
 

@@ -585,7 +585,6 @@ struct demucs_segment_buffers
     Eigen::MatrixXf mix;
     Eigen::Tensor3dXf targets_out;
     Eigen::MatrixXf padded_mix;
-    Eigen::Tensor3dXcf z;
 
     // freq branch, one for each encoded representation
     Eigen::Tensor3dXf x;     // input
@@ -632,7 +631,6 @@ struct demucs_segment_buffers
           mix(nb_channels, segment_samples),
           targets_out(nb_sources, nb_channels, segment_samples),
           padded_mix(nb_channels, padded_segment_samples),
-          z(nb_channels, nb_stft_bins, nb_stft_frames),
           // complex-as-channels implies 2*nb_channels for real+imag
           x(2 * nb_channels, nb_stft_bins - 1, nb_stft_frames),
           x_out(nb_sources * 2 * nb_channels, nb_stft_bins - 1, nb_stft_frames),
@@ -701,11 +699,17 @@ Eigen::Tensor3dXf demucs_inference(const struct demucs_model &model,
                                    ProgressCallback cb,
                                    const inference_options &options = {});
 
+// Separate one segment: buffers.mix -> buffers.targets_out. With `tail_frames`
+// > 0 only the end is computed: the last `tail_frames` * FFT_HOP_SIZE samples,
+// of which the first few thousand are not valid. The whole segment is still
+// taken into account, except by the decoder (whose norms then see less of it),
+// so the result is slightly different.
+// Uses the thread team of the calling thread, if it has one (team.hpp).
 void model_inference(const struct demucs_model &model,
                      struct demucscpp::demucs_segment_buffers &buffers,
                      struct demucscpp::stft_buffers &stft_buf,
                      ProgressCallback cb, float current_progress,
-                     float segment_progress);
+                     float segment_progress, int tail_frames = 0);
 } // namespace demucscpp
 
 #endif // MODEL_HPP

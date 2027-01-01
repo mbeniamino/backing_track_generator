@@ -3,12 +3,12 @@
 // The songs' path in the live app: audio goes in as it is played, and comes
 // out separated, transposed and mixed, a fixed delay later.
 //
-// Streaming separation: the model sees 7.8 s segments. Every HopS a segment
-// ending at the newest audio is separated, and only its last HopS (before
-// ContextS of audio to come) are used, crossfaded with the previous ones. A
-// segment takes longer than HopS on one core, so several are in progress at
-// once, each in its own thread. The delay is then
+// Streaming separation: the model sees 7.8 s segments. Every hop a segment
+// ending at the newest audio is separated, and only the last hop of it (before
+// ContextS of audio to come) is used, crossfaded with the previous ones. The
+// delay is then
 //   hop + crossfade + context + time to separate a segment + output buffers.
+// The time depends on the computer, so the hop and the delay do too: tune().
 // If a segment is late the output pauses, and the delay grows by that much.
 //
 // Threads: push() and pull() are for audio callbacks (no locks, no
@@ -40,11 +40,10 @@ class ThreadPool;
 namespace btg::live {
 
 constexpr int SongRate = 44100; // the model's
-constexpr double HopS = 1.25;
+constexpr double MinHopS = 0.75; // less would shorten the delay, but use more processor
 constexpr double CrossfadeS = 0.05;
-constexpr double ContextS = 0.2; // more audio after the hop improves the separation very little
-constexpr int Workers = 5;
-constexpr double DefaultDelayS = 7.0, MinDelayS = 2.0, MaxDelayS = 20.0;
+constexpr double ContextS = 0.1; // more audio after the hop improves the separation very little
+constexpr double MinDelayS = 1.0, MaxDelayS = 20.0;
 
 // Separates one segment: `in` holds segmentFrames interleaved stereo frames;
 // returns frames [first, first + n) of every stem, one after the other. Called
@@ -55,12 +54,21 @@ struct PipelineConfig
 {
     QStringList stems; // in the order of SegmentFn's output
     int segmentFrames = 0;
-    int workers = Workers;
-    int hop = int(HopS * SongRate);
+    int workers = 1; // segments separated at the same time
+    int hop = int(MinHopS * SongRate);
     int crossfade = int(CrossfadeS * SongRate);
     int context = int(ContextS * SongRate);
-    double delayS = DefaultDelayS;
+    double delayS = 2.0;
 };
+
+// Choose the hop and the shortest safe delay for a computer that separates a
+// segment (one at a time) in `segmentSeconds`.
+void tune(PipelineConfig &config, double segmentSeconds);
+
+// Separation uses all cores a good part of the time: let the desktop (and the
+// player being recorded) go before the calling thread. The audio callbacks are
+// real-time threads, which always do.
+void lowerPriority();
 
 class SongPipeline
 {
@@ -71,6 +79,7 @@ public:
     SongPipeline &operator=(const SongPipeline &) = delete;
 
     const QStringList &stems() const { return m_config.stems; }
+    double configuredDelay() const { return m_config.delayS; }
 
     // ----- audio callbacks (interleaved stereo at SongRate) -----
     void push(const float *in, int frames);

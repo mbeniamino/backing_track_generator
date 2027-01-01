@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -73,18 +74,28 @@ private:
 };
 
 // Separates one model segment (7.8 s) at a time, for live use, with its own
-// buffers (about 0.5 GB): one per thread. Each run() uses one core.
+// buffers (about 0.5 GB) and threads: run() is for one caller at a time.
 class SegmentSeparator
 {
 public:
     static int segmentFrames();
 
-    explicit SegmentSeparator(std::shared_ptr<const SeparationModel> model);
+    // Threads that make run() fastest: one per physical core, up to 12 (the
+    // memory's speed is the limit then).
+    static int defaultThreads();
+
+    // `threads` work on each segment, the caller of run() being one of them;
+    // `threadInit` runs first in the others.
+    explicit SegmentSeparator(std::shared_ptr<const SeparationModel> model, int threads = 1,
+                              std::function<void()> threadInit = {});
     ~SegmentSeparator();
 
     // `in`: segmentFrames() interleaved stereo frames. Returns frames
     // [first, first + n) of each stem, interleaved stereo, one stem after the
-    // other, in the model's source order. Throws Cancelled, SeparationError.
+    // other, in the model's source order. The model sees the whole segment, but
+    // the nearer `first` is to the end, the less there is to compute. The
+    // result doesn't depend on the number of threads. Throws Cancelled,
+    // SeparationError.
     std::vector<float> run(const float *in, int first, int n, const CancelFlag *cancel = nullptr);
 
 private:

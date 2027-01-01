@@ -14,6 +14,7 @@ add_library(btg_demucs STATIC
   demucs_cpp/src/model_apply.cpp
   demucs_cpp/src/model_inference.cpp
   demucs_cpp/src/model_load.cpp
+  demucs_cpp/src/team.cpp
 )
 target_include_directories(btg_demucs PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/demucs_cpp/src)
 target_link_libraries(btg_demucs PUBLIC btg_eigen PRIVATE Threads::Threads)

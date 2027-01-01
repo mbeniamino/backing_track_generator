@@ -25,9 +25,8 @@ constexpr float SilenceLevel = 1e-5f;
 constexpr int GainRampFrames = SongRate / 100;
 constexpr auto PollInterval = std::chrono::milliseconds(4);
 
-// Separation uses several cores for seconds at a time: let the desktop (and
-// the player being recorded) go first. The audio callbacks are real-time
-// threads, which always do.
+} // namespace
+
 void lowerPriority()
 {
 #ifdef __linux__
@@ -35,7 +34,17 @@ void lowerPriority()
 #endif
 }
 
-} // namespace
+void tune(PipelineConfig &config, double segmentSeconds)
+{
+    // Segments sometimes take longer, when other programs are busy.
+    const double slow = 1.6 * segmentSeconds;
+    const double hop = std::max(MinHopS, slow);
+    const double buffers = double(ShiftAhead + OutputAhead + 2 * BlockFrames) / SongRate;
+    config.workers = 1;
+    config.hop = int(hop * SongRate);
+    config.delayS =
+        std::clamp(hop + double(config.crossfade + config.context) / SongRate + slow + buffers, MinDelayS, MaxDelayS);
+}
 
 // The recent part of a separated stem.
 class SongPipeline::StemHistory : public ShifterInput

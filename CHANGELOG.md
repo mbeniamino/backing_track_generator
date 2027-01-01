@@ -9,9 +9,10 @@ on the `python` branch.
 
 - **Benji's Live Backing Track** (`backing-track-live`, Linux with PipeWire): a
   second app that separates whatever the computer is playing, live, to mute,
-  solo, change the volume of and transpose its instruments, a few seconds
-  behind the player; and mixes in an instrument or microphone with LV2 effects
+  solo, change the volume of and transpose its instruments, about two
+  seconds behind the player; and mixes in an instrument or microphone with LV2 effects
   (guitarix, Neural Amp Modeler, …) at no latency added to the sound card's.
+- **Separation is almost twice as fast**, with the same result.
 
 ## 0.3.0
 

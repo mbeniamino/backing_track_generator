@@ -114,6 +114,8 @@ tests/                    # QtTest, ported from the Python tests
    - After the optimisation pass (see `third_party/demucs_cpp/README.md`, change 8):
      **33.8 s** baseline x86-64 (1.5× PyTorch), **27.7 s** with `BTG_ARCH=x86-64-v3`
      (1.24×); SDR vs PyTorch over the whole song 65–68 dB on the loud stems.
+   - After the second pass (change 10, made for the live app): 1.9× faster again
+     (128 s of audio: 15.9 s before, 8.5 s after).
    - Memory: ~1.4 GB + ~0.5 GB per worker. Default workers: one per physical
      core (12 → 7.5 GB here; 24 workers were no faster and took 13.6 GB),
      capped to half the available memory.
@@ -245,17 +247,26 @@ tests/                    # QtTest, ported from the Python tests
 
 Decided with the user (2027-01-01): a second program; LV2 effects first (the
 guitarix plugins installed are LV2), VST3 later behind the same `Effect`
-interface; a delay of about 6 s for the songs at first, to be reduced later;
+interface; a delay of about 6 s for the songs at first, then reduced (see below);
 minimum latency for the captured input only. No metronome, no speed change
 (impossible live).
 
-- **Streaming separation** (`song_pipeline`): every 1.25 s a 7.8 s segment ending
-  at the newest audio is separated; its last 1.25 s are used, with a 50 ms
-  crossfade and 0.2 s of later audio as context. Measured on the Ryzen 9 7900:
-  3.8 s per segment alone, 4.4 s with 4 in parallel, 5.8 s with 8, 8.4 s with 12;
-  quality against the offline stems hardly depends on the context beyond 0.1 s
-  (vocals 19-21 dB SDR from 0.1 s to 4 s; drums 16-18 dB). So 5 workers, and
-  delay = 1.25 + 0.05 + 0.2 + ~4.5 + ~0.4 of buffers, plus a margin: 7 s.
+- **Streaming separation** (`song_pipeline`): every hop (0.75 s) a 7.8 s segment
+  ending at the newest audio is separated; its last 0.75 s are used, with a 50 ms
+  crossfade and 0.1 s of later audio as context. The first version took one core
+  per segment (4.5 s), with 5 in parallel, for a delay of 7 s. Now all cores work
+  on one segment (`third_party/demucs_cpp/src/team.hpp`): ~0.4 s on the Ryzen 9
+  7900, and delay = 0.75 + 0.05 + 0.1 + 0.4 + 0.3 of buffers + a margin = 1.9 s.
+  - The app measures the computer's speed at the start (1-2 s) and chooses the hop
+    and the delay (`tune()`); "auto" in the delay box.
+  - The decoder only processes the last 3 s. Against the offline stems (five
+    songs) this changes the stems a song really has by about 0.5 dB at most,
+    better or worse; nearly silent ones (below -50 dB) get a few dB more residue.
+  - The last 0.1 s of a segment are worse (e.g. drums 6-10 dB SDR instead of
+    17-22), hence the context; more than that brings nothing.
+  - Measured on a separate PipeWire: 1.9 s, no interruptions, also with 12 other
+    busy programs; ~4.7 cores and 1.5 GB used (before: ~2.9 cores, 2.6 GB). A
+    longer hop would use less processor for more delay (`MinHopS`).
 - **Transposition:** the same `StreamShifter`, reading the stems' recent past
   through `ShifterInput`. Mute, solo and volume are applied at the output, not
   before the delay.
@@ -277,8 +288,7 @@ minimum latency for the captured input only. No metronome, no speed change
   ~20 % of a 64-frame block while separating, without xruns.
 - Tested on a separate PipeWire instance with virtual devices, not on real ones.
 
-Next: several cores per segment, to shorten the delay (4.5 of the 7 s are the
-time to separate a segment on one core); VST3.
+Next: VST3. The delay could only get much shorter with a GPU or a smaller model.
 
 ## Risks
 

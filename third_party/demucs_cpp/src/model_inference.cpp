@@ -1,5 +1,6 @@
 // Derived from demucs.cpp (https://github.com/sevagh/demucs.cpp, MIT License,
-// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: v3 code removed; no string formatting in progress reports.
+// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: v3 code removed; no string formatting in progress reports;
+// several threads per segment (team.hpp).
 // See ../README.md.
 
 #include "crosstransformer.hpp"
@@ -8,19 +9,14 @@
 #include "layers.hpp"
 #include "model.hpp"
 #include "profile.hpp"
+#include "team.hpp"
 #include "tensor.hpp"
 #include <Eigen/Dense>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <iostream>
-#include <random>
-#include <sstream>
-#include <string>
+#include <algorithm>
+#include <cmath>
+#include <numeric>
 #include <tuple>
-#include <unsupported/Eigen/FFT>
-#include <unsupported/Eigen/MatrixFunctions>
+#include <utility>
 #include <vector>
 
 // Function to do reflection padding
@@ -50,11 +46,40 @@ static void reflect_padding(Eigen::MatrixXf &padded_mix,
     }
 }
 
+using demucscpp::parallel_chunks;
+using demucscpp::parallel_for;
+
+// x = (x - mean) / (1e-5 + std); returns mean and std.
+static std::pair<float, float> normalize(Eigen::Tensor3dXf &x)
+{
+    using Array = Eigen::Map<Eigen::ArrayXf>;
+    constexpr long CHUNK = 65536;
+    const long n = x.size();
+    std::vector<double> sum((n + CHUNK - 1) / CHUNK), squares(sum.size());
+    parallel_chunks(n, CHUNK, [&](long from, long to)
+    {
+        const auto v = Array(x.data() + from, to - from).cast<double>();
+        sum[from / CHUNK] = v.sum();
+        squares[from / CHUNK] = v.square().sum();
+    });
+    const double mean = std::accumulate(sum.begin(), sum.end(), 0.0) / n;
+    const double total = std::accumulate(squares.begin(), squares.end(), 0.0);
+    const float m = float(mean);
+    const float std_ =
+        float(std::sqrt(std::max(0.0, total - n * mean * mean) / (n - 1)));
+    parallel_chunks(n, CHUNK, [&](long from, long to)
+    {
+        Array v(x.data() + from, to - from);
+        v = (v - m) / (std_ + 1e-5f);
+    });
+    return {m, std_};
+}
+
 void demucscpp::model_inference(
     const struct demucscpp::demucs_model &model,
     struct demucscpp::demucs_segment_buffers &buffers,
     struct demucscpp::stft_buffers &stft_buf, demucscpp::ProgressCallback cb,
-    float current_progress, float segment_progress)
+    float current_progress, float segment_progress, int tail_frames)
 {
     DEMUCS_PROFILE_SCOPE("model_inference");
     // apply demucs inference
@@ -65,142 +90,67 @@ void demucscpp::model_inference(
     reflect_padding(buffers.padded_mix, buffers.mix, buffers.pad,
                     buffers.pad_end);
 
-    // copy buffers.padded_mix into stft_buf.waveform
-    stft_buf.waveform = buffers.padded_mix;
+    // x: the spectrogram, with real and imaginary parts as channels (CaC):
+    // (4, 2048 bins, frames)
+    demucscpp::stft(stft_buf, buffers.padded_mix, buffers.x);
 
-    // let's get a stereo complex spectrogram first
-    demucscpp::stft(stft_buf);
-
-    // remove 2: 2 + le of stft
-    // same behavior as _spec in the python apply.py code
-    buffers.z = stft_buf.spec.slice(
-        Eigen::array<int, 3>{0, 0, 2},
-        Eigen::array<int, 3>{2, (int)stft_buf.spec.dimension(1),
-                             (int)stft_buf.spec.dimension(2) - 4});
-
-
-    // x = mag = z.abs(), but for CaC we're simply stacking the complex
-    // spectrogram along the channel dimension
-    for (int i = 0; i < buffers.z.dimension(0); ++i)
-    {
-        // limiting to j-1 because we're dropping 2049 to 2048 bins
-        for (int j = 0; j < buffers.z.dimension(1) - 1; ++j)
-        {
-            for (int k = 0; k < buffers.z.dimension(2); ++k)
-            {
-                buffers.x(2 * i, j, k) = buffers.z(i, j, k).real();
-                buffers.x(2 * i + 1, j, k) = buffers.z(i, j, k).imag();
-            }
-        }
-    }
-
-    // x shape is complex*chan, nb_frames, nb_bins (2048)
-    // using CaC (complex-as-channels)
-
-    // apply following pytorch operations to buffers.x in Eigen C++ code:
+    // apply following pytorch operations to both inputs:
     //  mean = x.mean(dim=(1, 2, 3), keepdim=True)
     //  std = x.std(dim=(1, 2, 3), keepdim=True)
     //  x = (x - mean) / (1e-5 + std)
+    float mean, std_, meant, stdt;
+    std::tie(mean, std_) = normalize(buffers.x);
+    Eigen::Map<Eigen::MatrixXf>(buffers.xt.data(), 2, buffers.mix.cols()) =
+        buffers.mix;
+    std::tie(meant, stdt) = normalize(buffers.xt);
 
-    // Compute mean and standard deviation using Eigen
-    Eigen::Tensor<float, 0> mean_tensor = buffers.x.mean();
-    float mean = mean_tensor(0);
-    float variance = demucscpp::calculate_variance(buffers.x, mean);
-    float std_ = std::sqrt(variance);
-
-    // Normalize x
-    const float epsilon = 1e-5;
-
-    // buffers.x will be the freq branch input
-    buffers.x = (buffers.x - mean) / (std_ + epsilon);
-
-    // prepare time branch input by copying buffers.mix into buffers.xt(0, ...)
-    for (int i = 0; i < buffers.mix.rows(); ++i)
-    {
-        for (int j = 0; j < buffers.mix.cols(); ++j)
-        {
-            buffers.xt(0, i, j) = buffers.mix(i, j);
-        }
-    }
-
-    cb(current_progress + 0.0f, "Freq branch: normalized");
-
-    // apply similar mean, std normalization as above using 2d mean, std
-    Eigen::Tensor<float, 0> meant_tensor = buffers.xt.mean();
-    float meant = meant_tensor(0);
-    float variancet = demucscpp::calculate_variance(buffers.xt, meant);
-    float stdt = std::sqrt(variancet);
-
-    // Normalize x
-    buffers.xt = (buffers.xt - meant) / (stdt + epsilon);
-
-    cb(current_progress + 0.0f, "Time branch: normalized");
-
-    // buffers.xt will be the time branch input
+    const auto report = [&](int step, const char *message)
+    { cb(current_progress + segment_progress * step / 26.0f, message); };
+    report(0, "Normalized");
 
     /* HEART OF INFERENCE CODE HERE !! */
-    // ITERATION 0
-
-    // apply tenc, enc
-
-    demucscpp::apply_time_encoder(model, 0, buffers.xt, buffers.xt_0);
-    cb(current_progress + segment_progress * 1.0f / 26.0f, "Time encoder 0");
-
-    demucscpp::apply_freq_encoder(model, 0, buffers.x, buffers.x_0);
-    cb(current_progress + segment_progress * 2.0f / 26.0f, "Freq encoder 0");
-
-    // absorb both scaling factors in one expression
-    //   i.e. eliminate const float freq_emb_scale = 0.2f;
-    const float emb_scale = 10.0f * 0.2f;
-
-    Eigen::MatrixXf emb =
-        model.freq_emb_embedding_weight.transpose() * emb_scale;
-
-    // apply embedding to buffers.x_0
-    for (int i = 0; i < 48; ++i)
+    // The frequency and the time branch are independent except in the
+    // transformer: each level of both is processed at the same time.
+    Eigen::Tensor3dXf *x[] = {&buffers.x_0, &buffers.x_1, &buffers.x_2, &buffers.x_3};
+    Eigen::Tensor3dXf *xt[] = {&buffers.xt_0, &buffers.xt_1, &buffers.xt_2, &buffers.xt_3};
+    Eigen::Tensor3dXf *saved[] = {&buffers.saved_0, &buffers.saved_1,
+                                  &buffers.saved_2, &buffers.saved_3};
+    Eigen::Tensor3dXf *savedt[] = {&buffers.savedt_0, &buffers.savedt_1,
+                                   &buffers.savedt_2, &buffers.savedt_3};
+    for (int level = 0; level < 4; ++level)
     {
-        for (int j = 0; j < 512; ++j)
+        parallel_for(2, [&](int branch)
         {
-            for (int k = 0; k < buffers.x_0.dimension(2); ++k)
+            if (branch == 1)
             {
-                // implicit broadcasting
-                buffers.x_0(i, j, k) += emb(i, j);
+                demucscpp::apply_time_encoder(
+                    model, level, level == 0 ? buffers.xt : *savedt[level - 1],
+                    *savedt[level]);
+                return;
             }
-        }
+            demucscpp::apply_freq_encoder(
+                model, level, level == 0 ? buffers.x : *saved[level - 1],
+                *saved[level]);
+            if (level == 0)
+            {
+                // absorb both scaling factors in one expression
+                //   i.e. eliminate const float freq_emb_scale = 0.2f;
+                const float emb_scale = 10.0f * 0.2f;
+                const Eigen::MatrixXf emb =
+                    model.freq_emb_embedding_weight.transpose() * emb_scale;
+                Eigen::Tensor3dXf &y = *saved[0];
+                parallel_for(int(y.dimension(2)), [&](int frame)
+                {
+                    Eigen::Map<Eigen::MatrixXf>(&y(0, 0, frame), y.dimension(0),
+                                                y.dimension(1)) += emb;
+                });
+            }
+        });
+        report(2 * level + 2, "Encoder");
     }
-
-    buffers.saved_0 = buffers.x_0;
-    buffers.savedt_0 = buffers.xt_0;
-
-    cb(current_progress + segment_progress * 2.0f / 26.0f,
-       "Freq branch: applied frequency embedding");
-
-    apply_time_encoder(model, 1, buffers.xt_0, buffers.xt_1);
-    cb(current_progress + segment_progress * 3.0f / 26.0f, "Time encoder 1");
-
-    apply_freq_encoder(model, 1, buffers.x_0, buffers.x_1);
-    cb(current_progress + segment_progress * 4.0f / 26.0f, "Freq encoder 1");
-
-    buffers.saved_1 = buffers.x_1;
-    buffers.savedt_1 = buffers.xt_1;
-
-    apply_time_encoder(model, 2, buffers.xt_1, buffers.xt_2);
-    cb(current_progress + segment_progress * 5.0f / 26.0f, "Time encoder 2");
-
-    apply_freq_encoder(model, 2, buffers.x_1, buffers.x_2);
-    cb(current_progress + segment_progress * 6.0f / 26.0f, "Freq encoder 2");
-
-    buffers.saved_2 = buffers.x_2;
-    buffers.savedt_2 = buffers.xt_2;
-
-    apply_time_encoder(model, 3, buffers.xt_2, buffers.xt_3);
-    cb(current_progress + segment_progress * 7.0f / 26.0f, "Time encoder 3");
-
-    apply_freq_encoder(model, 3, buffers.x_2, buffers.x_3);
-    cb(current_progress + segment_progress * 8.0f / 26.0f, "Freq encoder 3");
-
-    buffers.saved_3 = buffers.x_3;
-    buffers.savedt_3 = buffers.xt_3;
+    // the transformer works in place, and the decoder needs its input too
+    *x[3] = *saved[3];
+    *xt[3] = *savedt[3];
 
     if (model.is_4sources)
     {
@@ -283,182 +233,69 @@ void demucscpp::model_inference(
         /************************/
         demucscpp::apply_crosstransformer(model, buffers.x_3, buffers.xt_3, cb,
                                           current_progress, segment_progress);
-        // we need to swap axis and reshape into 384, 8, 336
-
-        // swap axis
-        Eigen::array<int, 3> perm = {1, 0, 2};
-        Eigen::Tensor3dXf x_3_swapped = buffers.x_3.shuffle(perm);
-        // now unflatten last 2 dims from 1, 2688 to 8, 336
-
-        Eigen::Tensor3dXf x_3_reshaped =
-            x_3_swapped.reshape(Eigen::array<int, 3>({384, 8, 336}));
-
-        buffers.x_3 = x_3_reshaped;
+        // from (1, 384, 2688) to (384, 8, 336): the same memory layout
+        buffers.x_3.resize(384, 8, buffers.x_3.dimension(2) / 8);
 
         cb(current_progress + segment_progress * 18.0f / 26.0f,
            "Crosstransformer finished");
     }
 
-    // now decoder time!
-
-    // skip == saved_3
-    demucscpp::apply_freq_decoder(model, 0, buffers.x_3, buffers.x_2,
-                                  buffers.saved_3);
-    cb(current_progress + segment_progress * 19.0f / 26.0f, "Freq: decoder 0");
-
-    demucscpp::apply_time_decoder(model, 0, buffers.xt_3, buffers.xt_2,
-                                  buffers.savedt_3);
-    cb(current_progress + segment_progress * 20.0f / 26.0f, "Time: decoder 0");
-
-    demucscpp::apply_freq_decoder(model, 1, buffers.x_2, buffers.x_1,
-                                  buffers.saved_2);
-    cb(current_progress + segment_progress * 21.0f / 26.0f, "Freq: decoder 1");
-
-    demucscpp::apply_time_decoder(model, 1, buffers.xt_2, buffers.xt_1,
-                                  buffers.savedt_2);
-    cb(current_progress + segment_progress * 22.0f / 26.0f, "Time: decoder 1");
-
-    demucscpp::apply_freq_decoder(model, 2, buffers.x_1, buffers.x_0,
-                                  buffers.saved_1);
-    cb(current_progress + segment_progress * 23.0f / 26.0f, "Freq: decoder 2");
-
-    demucscpp::apply_time_decoder(model, 2, buffers.xt_1, buffers.xt_0,
-                                  buffers.savedt_1);
-    cb(current_progress + segment_progress * 24.0f / 26.0f, "Time: decoder 2");
-
-    demucscpp::apply_freq_decoder(model, 3, buffers.x_0, buffers.x_out,
-                                  buffers.saved_0);
-    cb(current_progress + segment_progress * 25.0f / 26.0f, "Freq: decoder 3");
-
-    demucscpp::apply_time_decoder(model, 3, buffers.xt_0, buffers.xt_out,
-                                  buffers.savedt_0);
-    cb(current_progress + segment_progress * 26.0f / 26.0f, "Time: decoder 3");
-
-    cb(current_progress + segment_progress, "Mask + istft");
-
-    // xt dim 1 is a fake dim of 1
-    // so we could have symmetry between the tensor3dxf of the freq and time
-    // branches
-
-    int nb_out_sources = model.is_4sources ? 4 : 6;
-
-    // 4 sources, 2 channels * 2 complex channels (real+imag), F bins, T frames
-    Eigen::Tensor4dXf x_4d = Eigen::Tensor4dXf(
-        nb_out_sources, 4, buffers.x.dimension(1), buffers.x.dimension(2));
-
-    // 4 sources, 2 channels, N samples
-    std::vector<Eigen::MatrixXf> xt_3d = {
-        Eigen::MatrixXf(2, buffers.xt.dimension(2)),
-        Eigen::MatrixXf(2, buffers.xt.dimension(2)),
-        Eigen::MatrixXf(2, buffers.xt.dimension(2)),
-        Eigen::MatrixXf(2, buffers.xt.dimension(2))};
-
-    // add two more sources
-    if (!model.is_4sources)
+    // now decoder time! If only the end of the segment is needed, drop the
+    // rest here: of `first` STFT frames, 1024 samples each, which are 4^(4 - e)
+    // steps of the time branch at level e of the encoder.
+    const int frames = buffers.nb_stft_frames;
+    const int first =
+        tail_frames > 0 ? std::max(0, frames - tail_frames) : 0;
+    const int time_length[] = {TIME_BRANCH_LEN_0 - first * 256,
+                               TIME_BRANCH_LEN_1 - first * 64,
+                               TIME_BRANCH_LEN_2 - first * 16,
+                               TIME_BRANCH_LEN_3 - first * 4};
+    if (first > 0)
     {
-        xt_3d.push_back(Eigen::MatrixXf(2, buffers.xt.dimension(2)));
-        xt_3d.push_back(Eigen::MatrixXf(2, buffers.xt.dimension(2)));
-    }
-
-    // distribute the channels of buffers.x into x_4d
-    // in pytorch it's (16, 2048, 336) i.e. (chan, freq, time)
-    // then apply `.view(4, -1, freq, time)
-
-    // implement above logic in Eigen C++
-    // copy buffers.x into x_4d
-    // apply opposite of
-    // buffers.x(i, j, k) = (buffers.x(i, j, k) - mean) / (epsilon + std_);
-    for (int s = 0; s < nb_out_sources; ++s)
-    { // loop over 4 sources
-        for (int i = 0; i < 4; ++i)
+        *x[3] = crop(*x[3], 2, first, frames - first);
+        *xt[3] = crop(*xt[3], 2, first * 4, time_length[3]);
+        for (int e = 0; e < 4; ++e)
         {
-            for (int j = 0; j < buffers.x.dimension(1); ++j)
-            {
-                for (int k = 0; k < buffers.x.dimension(2); ++k)
-                {
-                    x_4d(s, i, j, k) =
-                        std_ * buffers.x_out(s * 4 + i, j, k) + mean;
-                }
-            }
+            *saved[e] = crop(*saved[e], 2, first, frames - first);
+            *savedt[e] = crop(*savedt[e], 2, long(first) * (256 >> (2 * e)),
+                              time_length[e]);
         }
     }
+    const int start = first * FFT_HOP_SIZE;
 
-    // let's also copy buffers.xt into xt_4d
-    for (int s = 0; s < nb_out_sources; ++s)
-    { // loop over 4 sources
-        for (int i = 0; i < 2; ++i)
-        {
-            for (int j = 0; j < buffers.xt.dimension(2); ++j)
-            {
-                xt_3d[s](i, j) = stdt * buffers.xt_out(0, s * 2 + i, j) + meant;
-            }
-        }
-    }
-
-    // If `cac` is True, `m` is actually a full spectrogram and `z` is ignored.
-    // undo complex-as-channels by splitting the 2nd dim of x_4d into (2, 2)
-    for (int source = 0; source < nb_out_sources; ++source)
+    for (int level = 0; level < 4; ++level)
     {
-        Eigen::Tensor3dXcf x_target = Eigen::Tensor3dXcf(
-            2, buffers.x.dimension(1), buffers.x.dimension(2));
-
-        // in the CaC case, we're simply unstacking the complex
-        // spectrogram from the channel dimension
-        for (int i = 0; i < buffers.z.dimension(0); ++i)
+        const int e = 3 - level; // the encoder's level
+        parallel_for(2, [&](int branch)
         {
-            // limiting to j-1 because we're dropping 2049 to 2048 bins
-            for (int j = 0; j < buffers.z.dimension(1) - 1; ++j)
-            {
-                for (int k = 0; k < buffers.z.dimension(2); ++k)
-                {
-                    // buffers.x(2*i, j, k) = buffers.z(i, j, k).real();
-                    // buffers.x(2*i + 1, j, k) = buffers.z(i, j, k).imag();
-                    x_target(i, j, k) =
-                        std::complex<float>(x_4d(source, 2 * i, j, k),
-                                            x_4d(source, 2 * i + 1, j, k));
-                }
-            }
-        }
-
-        // need to re-pad 2: 2 + le on spectrogram
-        // opposite of this
-        // buffers.z = stft_buf.spec.slice(Eigen::array<int, 3>{0, 0, 2},
-        //         Eigen::array<int, 3>{2, (int)stft_buf.spec.dimension(1),
-        //         (int)stft_buf.spec.dimension(2) - 4});
-        // Add padding to spectrogram
-
-        Eigen::array<std::pair<int, int>, 3> paddings = {
-            std::make_pair(0, 0), std::make_pair(0, 1), std::make_pair(2, 2)};
-        Eigen::Tensor3dXcf x_target_padded =
-            x_target.pad(paddings, std::complex<float>(0.0f, 0.0f));
-
-        stft_buf.spec = x_target_padded;
-
-        demucscpp::istft(stft_buf);
-
-        // now we have waveform from istft(x), the frequency branch
-        // that we need to sum with xt, the time branch
-        Eigen::MatrixXf padded_waveform = stft_buf.waveform;
-
-        // undo the reflect pad 1d by copying padded_mix into mix
-        // from range buffers.pad:buffers.pad + buffers.segment_samples
-        Eigen::MatrixXf unpadded_waveform =
-            padded_waveform.block(0, buffers.pad, 2, buffers.segment_samples);
-
-        // sum with xt
-        // choose a different source to sum with in case
-        // they're in different orders...
-        unpadded_waveform += xt_3d[source];
-
-        // copy target waveform into all 4 dims of targets_out
-        for (int j = 0; j < 2; ++j)
-        {
-            for (int k = 0; k < buffers.mix.cols(); ++k)
-            {
-                buffers.targets_out(source, j, k) = unpadded_waveform(j, k);
-            }
-        }
+            if (branch == 0)
+                demucscpp::apply_freq_decoder(
+                    model, level, *x[e], e > 0 ? *x[e - 1] : buffers.x_out,
+                    *saved[e]);
+            else
+                demucscpp::apply_time_decoder(
+                    model, level, *xt[e], e > 0 ? *xt[e - 1] : buffers.xt_out,
+                    *savedt[e],
+                    e > 0 ? time_length[e - 1] : TIME_BRANCH_LEN_IN - start);
+        });
+        report(20 + 2 * level, "Decoder");
     }
+
+    // The frequency branch's output is a spectrogram for each source (undoing
+    // the normalization), the time branch's the waveforms: their sum is the
+    // result.
+    demucscpp::istft(stft_buf, buffers.x_out, first, std_, mean);
+    const int channels = 2 * (model.is_4sources ? 4 : 6);
+    const Eigen::MatrixXf &wave = stft_buf.waveforms;
+    parallel_chunks(buffers.segment_samples - start, 8192, [&](long from, long to)
+    {
+        for (int c = 0; c < channels; ++c)
+        {
+            const float *freq = &wave(buffers.pad, c);
+            for (long i = from; i < to; ++i)
+                buffers.targets_out(c / 2, c % 2, start + i) =
+                    freq[i] + (stdt * buffers.xt_out(0, c, i) + meant);
+        }
+    });
     cb(current_progress + segment_progress, "Segment done");
 }
-

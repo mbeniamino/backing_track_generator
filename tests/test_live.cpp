@@ -201,6 +201,31 @@ private Q_SLOTS:
         QVERIFY2(d > 0.9 * SongRate, qPrintable(QString::number(d)));
     }
 
+    // The hop and the delay leave enough time for the segments.
+    void tuning()
+    {
+        PipelineConfig fast, slow;
+        tune(fast, 0.1);
+        tune(slow, 2.0);
+        QCOMPARE(fast.hop, int(MinHopS * SongRate));
+        QVERIFY(fast.delayS < 2.0);
+        QVERIFY(slow.hop > 2.0 * SongRate);
+        QVERIFY(slow.delayS > 2 * 2.0 + CrossfadeS + ContextS);
+
+        // Played with segments as slow as measured: no interruptions.
+        PipelineConfig config = smallConfig();
+        tune(config, 0.3);
+        SongPipeline p(config, [](int, const float *in, int first, int n, const CancelFlag *) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            return split(in, first, n);
+        });
+        long long t = 0;
+        const auto out = play(p, t, 500, noiseAt);
+        QCOMPARE(p.interruptions(), 0LL);
+        const long long d = findDelay(out, out.size() - 2000);
+        QVERIFY2(std::abs(d - config.delayS * SongRate) < 0.15 * SongRate, qPrintable(QString::number(d)));
+    }
+
     void delayCanBeChanged()
     {
         SongPipeline p(smallConfig(), [](int, const float *in, int first, int n, const CancelFlag *) {

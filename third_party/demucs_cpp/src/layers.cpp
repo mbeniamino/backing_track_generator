@@ -6,97 +6,149 @@
 #include "layers.hpp"
 #include <algorithm>
 #include <stdexcept>
+#include <array>
 #include <vector>
 #include <cmath>
 #include "profile.hpp"
 #include "conv.hpp"
 #include "model.hpp"
+#include "team.hpp"
 #include "tensor.hpp"
 #include <Eigen/Dense>
 #include <unsupported/Eigen/CXX11/Tensor>
 
-// Normalisation kernels (rewritten for speed: one sweep over the data in
-// memory order per pass, double accumulators, no temporary slices).
-// Variances are biased (divided by n), as in PyTorch's GroupNorm/LayerNorm.
+using demucscpp::parallel_chunks;
+using demucscpp::parallel_for;
+using Array = Eigen::Map<Eigen::ArrayXf>;
+using ConstArray = Eigen::Map<const Eigen::ArrayXf>;
 
-static inline float gelu_exact(float v)
+// How many steps of the last dimension to give to a thread at a time, for
+// elementwise work on tensors with `inner` elements per step. (A multiple of
+// 16, so that vectorised loops have the same remainders as over the whole.)
+static long steps(long inner)
 {
-    return 0.5f * v * (1.0f + std::erf(v * 0.70710678118654752f));
+    return std::max(16L, (32768 / std::max(1L, inner) + 15) / 16 * 16);
 }
 
-// x: (A, C, W), column-major (A varies fastest). Normalises each (a, group of
-// C / num_groups channels) over the group's channels and all of W, then
-// applies the per-channel affine transform (and GELU).
-static Eigen::Tensor3dXf group_norm_impl(const Eigen::Tensor3dXf &x,
-                                         const Eigen::Tensor1dXf &weight,
-                                         const Eigen::Tensor1dXf &bias,
-                                         int num_groups, float eps, bool gelu)
+Eigen::Tensor3dXf demucscpp::permute(const Eigen::Tensor3dXf &x, int d0, int d1,
+                                     int d2)
 {
-    const int A = x.dimension(0);
-    const int C = x.dimension(1);
-    const int W = x.dimension(2);
-    const int group_size = C / num_groups;
-    const double n = double(group_size) * W;
+    DEMUCS_PROFILE_SCOPE("permute");
+    const std::array<long, 3> stride = {1, long(x.dimension(0)),
+                                        long(x.dimension(0)) * x.dimension(1)};
+    const long n0 = x.dimension(d0), n1 = x.dimension(d1), n2 = x.dimension(d2);
+    const long s0 = stride[d0], s1 = stride[d1], s2 = stride[d2];
+    Eigen::Tensor3dXf y(n0, n1, n2);
+    // Small tiles: with strides that are multiples of large powers of two only
+    // a few rows fit in the cache at a time.
+    constexpr long TILE = 8;
+    parallel_chunks(n1, std::max(TILE, 65536 / (n0 * n2) / TILE * TILE),
+                    [&](long j0, long j1)
+                    {
+                        for (long k = 0; k < n2; ++k)
+                            for (long jt = j0; jt < j1; jt += TILE)
+                                for (long it = 0; it < n0; it += TILE)
+                                    for (long j = jt; j < std::min(jt + TILE, j1); ++j)
+                                    {
+                                        float *out = y.data() + n0 * (j + n1 * k);
+                                        const float *in = x.data() + s1 * j + s2 * k;
+                                        for (long i = it; i < std::min(it + TILE, n0); ++i)
+                                            out[i] = in[s0 * i];
+                                    }
+                    });
+    return y;
+}
 
-    std::vector<double> sum(size_t(A) * num_groups, 0.0);
-    std::vector<double> sum2(size_t(A) * num_groups, 0.0);
-    const float *px = x.data();
+void demucscpp::add_to(Eigen::Tensor3dXf &y, const Eigen::Tensor3dXf &x)
+{
+    DEMUCS_PROFILE_SCOPE("add_to");
+    eigen_assert(y.size() == x.size());
+    parallel_chunks(y.size(), 65536, [&](long from, long to)
+                    { Array(y.data() + from, to - from) +=
+                      ConstArray(x.data() + from, to - from); });
+}
 
-    // one pass for both statistics; double accumulators keep
-    // E[x^2] - E[x]^2 accurate at these sizes
-    for (int w = 0; w < W; ++w)
-        for (int c = 0; c < C; ++c)
+Eigen::Tensor3dXf demucscpp::sum(const Eigen::Tensor3dXf &a,
+                                 const Eigen::Tensor3dXf &b)
+{
+    DEMUCS_PROFILE_SCOPE("sum");
+    eigen_assert(a.size() == b.size());
+    Eigen::Tensor3dXf y(a.dimensions());
+    parallel_chunks(y.size(), 65536, [&](long from, long to)
+                    { Array(y.data() + from, to - from) =
+                          ConstArray(a.data() + from, to - from) +
+                          ConstArray(b.data() + from, to - from); });
+    return y;
+}
+
+Eigen::Tensor3dXf demucscpp::crop(const Eigen::Tensor3dXf &x, int dim,
+                                  long first, long n)
+{
+    DEMUCS_PROFILE_SCOPE("crop");
+    eigen_assert(dim == 1 || dim == 2);
+    Eigen::array<Eigen::Index, 3> dims = x.dimensions();
+    dims[dim] = n;
+    Eigen::Tensor3dXf y(dims);
+    const long A = x.dimension(0), B = x.dimension(1);
+    const float *in = x.data() + first * (dim == 1 ? A : A * B);
+    parallel_chunks(dims[2], steps(A * dims[1]), [&](long from, long to)
+    {
+        for (long k = from; k < to; ++k)
+            std::copy_n(in + A * B * k, A * dims[1], y.data() + A * dims[1] * k);
+    });
+    return y;
+}
+
+// Normalisation (rewritten for speed: one sweep over the data in memory order
+// per pass, double accumulators, no temporary slices). Variances are biased
+// (divided by n), as in PyTorch's GroupNorm/LayerNorm.
+
+// Group norm with one group of x: (A, C, W), column-major (A varies fastest):
+// every a is normalised over all of C and W.
+namespace
+{
+struct group_stats
+{
+    Eigen::ArrayXf mean, inv_std; // one per a
+};
+} // namespace
+
+static group_stats statistics(const Eigen::Tensor3dXf &x, float eps)
+{
+    const long A = x.dimension(0), C = x.dimension(1), W = x.dimension(2);
+    const long chunk = steps(A * C), chunks = (W + chunk - 1) / chunk;
+    // double accumulators keep E[x^2] - E[x]^2 accurate at these sizes
+    Eigen::ArrayXXd sum = Eigen::ArrayXXd::Zero(A, chunks);
+    Eigen::ArrayXXd sum2 = Eigen::ArrayXXd::Zero(A, chunks);
+    parallel_for(int(chunks), [&](int k)
+    {
+        const long from = k * chunk, to = std::min(W, from + chunk);
+        if (A == 1)
         {
-            const float *row = px + size_t(A) * (c + size_t(C) * w);
-            double *s1 = sum.data() + size_t(A) * (c / group_size);
-            double *s2 = sum2.data() + size_t(A) * (c / group_size);
-            for (int a = 0; a < A; ++a)
+            const auto v = ConstArray(x.data() + C * from, C * (to - from)).cast<double>();
+            sum(0, k) = v.sum();
+            sum2(0, k) = v.square().sum();
+            return;
+        }
+        Eigen::ArrayXd s1 = Eigen::ArrayXd::Zero(A), s2 = s1;
+        for (long i = C * from; i < C * to; ++i)
+        {
+            const float *row = x.data() + A * i;
+            for (long a = 0; a < A; ++a)
             {
                 const double v = row[a];
                 s1[a] += v;
                 s2[a] += v * v;
             }
         }
-    std::vector<double> mean(sum.size()), m2(sum.size());
-    for (size_t k = 0; k < sum.size(); ++k)
-    {
-        mean[k] = sum[k] / n;
-        m2[k] = std::max(0.0, sum2[k] - sum[k] * mean[k]); // n * variance
-    }
-
-    std::vector<float> mu_f(mean.size()), inv(mean.size());
-    for (size_t k = 0; k < mean.size(); ++k)
-    {
-        mu_f[k] = float(mean[k]);
-        inv[k] = float(1.0 / std::sqrt(m2[k] / n + eps));
-    }
-
-    Eigen::Tensor3dXf y_out(A, C, W);
-    float *py = y_out.data();
-    for (int w = 0; w < W; ++w)
-        for (int c = 0; c < C; ++c)
-        {
-            const size_t off = size_t(A) * (c + size_t(C) * w);
-            const float *mu = mu_f.data() + size_t(A) * (c / group_size);
-            const float *iv = inv.data() + size_t(A) * (c / group_size);
-            const float wc = weight(c), bc = bias(c);
-            if (gelu)
-                for (int a = 0; a < A; ++a)
-                    py[off + a] = gelu_exact((px[off + a] - mu[a]) * iv[a] * wc + bc);
-            else
-                for (int a = 0; a < A; ++a)
-                    py[off + a] = (px[off + a] - mu[a]) * iv[a] * wc + bc;
-        }
-    return y_out;
-}
-
-Eigen::Tensor3dXf demucscpp::group_norm(const Eigen::Tensor3dXf &x,
-                                        const Eigen::Tensor1dXf &weight,
-                                        const Eigen::Tensor1dXf &b,
-                                        int num_groups, float eps)
-{
-    DEMUCS_PROFILE_SCOPE("group_norm");
-    return group_norm_impl(x, weight, b, num_groups, eps, false);
+        sum.col(k) = s1;
+        sum2.col(k) = s2;
+    });
+    const double n = double(C) * W;
+    const Eigen::ArrayXd mean = sum.rowwise().sum() / n;
+    const Eigen::ArrayXd variance =
+        (sum2.rowwise().sum() / n - mean * mean).max(0.0);
+    return {mean.cast<float>(), (variance + double(eps)).sqrt().inverse().cast<float>()};
 }
 
 Eigen::Tensor3dXf
@@ -105,8 +157,86 @@ demucscpp::group_norm_fused_gelu(const Eigen::Tensor3dXf &x,
                                  const Eigen::Tensor1dXf &bias, float eps)
 {
     DEMUCS_PROFILE_SCOPE("group_norm_fused_gelu");
-    // num_groups is always 1 here
-    return group_norm_impl(x, weight, bias, 1, eps, true);
+    const long A = x.dimension(0), C = x.dimension(1), W = x.dimension(2);
+    const group_stats st = statistics(x, eps);
+    Eigen::Tensor3dXf y(x.dimensions());
+    const auto gelu = [](auto &&v)
+    { v = 0.5f * v * (1.0f + (v * 0.70710678118654752f).erf()); };
+    parallel_chunks(W, steps(A * C), [&](long from, long to)
+    {
+        for (long w = from; w < to; ++w)
+        {
+            const float *in = x.data() + A * C * w;
+            float *out = y.data() + A * C * w;
+            if (A == 1)
+            {
+                Array o(out, C);
+                o = (ConstArray(in, C) - st.mean[0]) * st.inv_std[0] *
+                        ConstArray(weight.data(), C) +
+                    ConstArray(bias.data(), C);
+                gelu(o);
+                continue;
+            }
+            for (long c = 0; c < C; ++c)
+            {
+                Array o(out + A * c, A);
+                o = (ConstArray(in + A * c, A) - st.mean) * st.inv_std * weight(c) + bias(c);
+                gelu(o);
+            }
+        }
+    });
+    return y;
+}
+
+// The end of a DConv block: group norm of x: (A, 2 C, W), GLU, scale, and sum
+// with the block's input (A, C, <= W; zeros past its end).
+static Eigen::Tensor3dXf
+norm_glu_scale_sum(const Eigen::Tensor3dXf &x, const Eigen::Tensor1dXf &weight,
+                   const Eigen::Tensor1dXf &bias, const Eigen::Tensor1dXf &scale,
+                   const Eigen::Tensor3dXf &residual, float eps)
+{
+    DEMUCS_PROFILE_SCOPE("norm_glu_scale_sum");
+    const long A = x.dimension(0), C = x.dimension(1) / 2, W = x.dimension(2);
+    const group_stats st = statistics(x, eps);
+    Eigen::Tensor3dXf y(A, C, W);
+    demucscpp::parallel_chunks(W, steps(2 * A * C), [&](long from, long to)
+    {
+        for (long w = from; w < to; ++w)
+        {
+            const float *in = x.data() + 2 * A * C * w;
+            float *out = y.data() + A * C * w;
+            const bool add = w < residual.dimension(2);
+            const float *res = add ? residual.data() + A * C * w : nullptr;
+            if (A == 1)
+            {
+                const auto norm = [&](long c0)
+                {
+                    return (ConstArray(in + c0, C) - st.mean[0]) * st.inv_std[0] *
+                               ConstArray(weight.data() + c0, C) +
+                           ConstArray(bias.data() + c0, C);
+                };
+                Array o(out, C);
+                o = norm(0) / (1.0f + (-norm(C)).exp()) * ConstArray(scale.data(), C);
+                if (add)
+                    o += ConstArray(res, C);
+                continue;
+            }
+            for (long c = 0; c < C; ++c)
+            {
+                const auto norm = [&](long k)
+                {
+                    return (ConstArray(in + A * k, A) - st.mean) * st.inv_std *
+                               weight(k) +
+                           bias(k);
+                };
+                Array o(out + A * c, A);
+                o = norm(c) / (1.0f + (-norm(C + c)).exp()) * scale(c);
+                if (add)
+                    o += ConstArray(res + A * c, A);
+            }
+        }
+    });
+    return y;
 }
 
 Eigen::Tensor3dXf demucscpp::glu(const Eigen::Tensor3dXf &x, const int dim)
@@ -130,16 +260,39 @@ Eigen::Tensor3dXf demucscpp::glu(const Eigen::Tensor3dXf &x, const int dim)
     Eigen::array<Eigen::Index, 3> dims = x.dimensions();
     dims[dim] /= 2;
     Eigen::Tensor3dXf y(dims);
-    for (long o = 0; o < outer; ++o)
+    parallel_chunks(outer, steps(2 * half), [&](long from, long to)
     {
-        Eigen::Map<const Eigen::ArrayXf> first(x.data() + 2 * half * o, half);
-        Eigen::Map<const Eigen::ArrayXf> second(x.data() + 2 * half * o + half,
-                                                half);
-        Eigen::Map<Eigen::ArrayXf>(y.data() + half * o, half) =
-            first / (1.0f + (-second).exp());
-    }
+        for (long o = from; o < to; ++o)
+        {
+            ConstArray first(x.data() + 2 * half * o, half);
+            ConstArray second(x.data() + 2 * half * o + half, half);
+            Array(y.data() + half * o, half) = first / (1.0f + (-second).exp());
+        }
+    });
     return y;
 }
+
+// Rows [from, from + n) of x: (T, C), each normalised over C, to out: (n, C).
+static void layer_norm_rows(const float *x, long T, long C, long from, long n,
+                            const float *weight, const float *bias, float eps,
+                            float *out)
+{
+    Eigen::ArrayXd mean = Eigen::ArrayXd::Zero(n), m2 = mean;
+    for (long c = 0; c < C; ++c)
+        mean += ConstArray(x + T * c + from, n).cast<double>();
+    mean /= double(C);
+    for (long c = 0; c < C; ++c)
+        m2 += (ConstArray(x + T * c + from, n).cast<double>() - mean).square();
+    const Eigen::ArrayXf mu = mean.cast<float>();
+    const Eigen::ArrayXf inv =
+        (m2 / double(C) + double(eps)).sqrt().inverse().cast<float>();
+    for (long c = 0; c < C; ++c)
+        Array(out + n * c, n) =
+            (ConstArray(x + T * c + from, n) - mu) * inv * weight[c] + bias[c];
+}
+
+// Rows of the transformer's matrices (tokens x channels) per piece of work.
+constexpr long ROWS = 96;
 
 Eigen::Tensor3dXf demucscpp::layer_norm(const Eigen::Tensor3dXf &x,
                                         const Eigen::Tensor1dXf &weight,
@@ -147,49 +300,17 @@ Eigen::Tensor3dXf demucscpp::layer_norm(const Eigen::Tensor3dXf &x,
                                         float eps)
 {
     DEMUCS_PROFILE_SCOPE("layer_norm");
-    // x: (A, C, W); normalises each (a, c) over W, affine transform indexed by w.
-    const int A = x.dimension(0);
-    const int C = x.dimension(1);
-    const int W = x.dimension(2);
-    const size_t AC = size_t(A) * C;
-    const float *px = x.data();
-
-    std::vector<double> mean(AC, 0.0), m2(AC, 0.0);
-    for (int w = 0; w < W; ++w)
+    // x: (1, T, C); normalises each t over C, affine transform indexed by c.
+    const long T = x.dimension(1), C = x.dimension(2);
+    Eigen::Tensor3dXf y(x.dimensions());
+    parallel_chunks(T, ROWS, [&](long from, long to)
     {
-        const float *row = px + AC * w;
-        for (size_t k = 0; k < AC; ++k)
-            mean[k] += row[k];
-    }
-    for (double &m : mean)
-        m /= W;
-    for (int w = 0; w < W; ++w)
-    {
-        const float *row = px + AC * w;
-        for (size_t k = 0; k < AC; ++k)
-        {
-            const double d = row[k] - mean[k];
-            m2[k] += d * d;
-        }
-    }
-    std::vector<float> mu(AC), inv(AC);
-    for (size_t k = 0; k < AC; ++k)
-    {
-        mu[k] = float(mean[k]);
-        inv[k] = float(1.0 / std::sqrt(m2[k] / W + eps));
-    }
-
-    Eigen::Tensor3dXf y_out(A, C, W);
-    float *py = y_out.data();
-    for (int w = 0; w < W; ++w)
-    {
-        const float ww = weight(w), bw = bias(w);
-        const float *row = px + AC * w;
-        float *out = py + AC * w;
-        for (size_t k = 0; k < AC; ++k)
-            out[k] = (row[k] - mu[k]) * inv[k] * ww + bw;
-    }
-    return y_out;
+        Eigen::MatrixXf rows(to - from, C);
+        layer_norm_rows(x.data(), T, C, from, to - from, weight.data(),
+                        bias.data(), eps, rows.data());
+        Eigen::Map<Eigen::MatrixXf>(y.data(), T, C).middleRows(from, to - from) = rows;
+    });
+    return y;
 }
 
 void demucscpp::apply_dconv(const struct demucscpp::demucs_model &model,
@@ -197,225 +318,38 @@ void demucscpp::apply_dconv(const struct demucscpp::demucs_model &model,
                             int layer_idx, int mid_crop)
 {
     DEMUCS_PROFILE_SCOPE("apply_dconv");
-    // store another copy of y to sum back later
-    Eigen::Tensor3dXf y_copy = y;
-
-    // now dconv time
-
-    switch (layer_idx)
+    // Two blocks that differ in the dilation of the first convolution.
+    // (The numbers of channels come from the weights.)
+    for (int block = 0; block < 2; ++block)
     {
-    case 0:
-        y = demucscpp::conv1d<48, 6, 3, 1, 1, 1>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 1:
-        y = demucscpp::conv1d<96, 12, 3, 1, 1, 1>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 2:
-        y = demucscpp::conv1d<192, 24, 3, 1, 1, 1>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 3:
-        y = demucscpp::conv1d<384, 48, 3, 1, 1, 1>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    };
-
-    y = demucscpp::group_norm_fused_gelu(
-        y,
-        model.dconv_layers_1_groupnorm_weight[freq_idx][encdec_idx][layer_idx]
-                                             [0],
-        model.dconv_layers_1_groupnorm_bias[freq_idx][encdec_idx][layer_idx][0],
-        1e-05);
-
-    switch (layer_idx)
-    {
-    case 0:
-        y = demucscpp::conv1d<6, 96, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 1:
-        y = demucscpp::conv1d<12, 192, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 2:
-        y = demucscpp::conv1d<24, 384, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    case 3:
-        y = demucscpp::conv1d<48, 768, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [0],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [0]);
-        break;
-    };
-
-    y = demucscpp::group_norm(
-        y,
-        model.dconv_layers_4_groupnorm_weight[freq_idx][encdec_idx][layer_idx]
-                                             [0],
-        model.dconv_layers_4_groupnorm_bias[freq_idx][encdec_idx][layer_idx][0],
-        1, 1e-05);
-
-    y = demucscpp::glu(y, 1);
-
-    y = demucscpp::layer_scale(
-        y, model.dconv_layers_6_scale[freq_idx][encdec_idx][layer_idx][0]);
-
-    // now we add y to itself
-    y = y + y_copy;
-
-    // store another copy of y to sum back later
-    y_copy = y;
-
-    // NEXT ENTIRE SUBSEQUENCE OF DCONV WITH SLIGHTLY DIFFERENT PARAMS
-
-    // Conv1d(48, 6, kernel_size=(3,), stride=(1,), padding=(2,), dilation=(2,))
-    switch (layer_idx)
-    {
-    case 0:
-        y = demucscpp::conv1d<48, 6, 3, 1, 2, 2>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 1:
-        y = demucscpp::conv1d<96, 12, 3, 1, 2, 2>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 2:
-        y = demucscpp::conv1d<192, 24, 3, 1, 2, 2>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 3:
-        y = demucscpp::conv1d<384, 48, 3, 1, 2, 2>(
-            y,
-            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    };
-
-    Eigen::Tensor3dXf y_cropped =
-        y.slice(Eigen::array<Eigen::Index, 3>({0, 0, 0}),
-                Eigen::array<Eigen::Index, 3>(
-                    {y.dimension(0), y.dimension(1), mid_crop}));
-
-    y = y_cropped;
-
-    y = demucscpp::group_norm_fused_gelu(
-        y,
-        model.dconv_layers_1_groupnorm_weight[freq_idx][encdec_idx][layer_idx]
-                                             [1],
-        model.dconv_layers_1_groupnorm_bias[freq_idx][encdec_idx][layer_idx][1],
-        1e-05);
-
-    // Conv1d(6, 96, kernel_size=(1,), stride=(1,))
-    switch (layer_idx)
-    {
-    case 0:
-        y = demucscpp::conv1d<6, 96, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 1:
-        y = demucscpp::conv1d<12, 192, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 2:
-        y = demucscpp::conv1d<24, 384, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    case 3:
-        y = demucscpp::conv1d<48, 768, 1, 1, 0, 1>(
-            y,
-            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx]
-                                              [1],
-            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx]
-                                            [1]);
-        break;
-    };
-
-    y = demucscpp::group_norm(
-        y,
-        model.dconv_layers_4_groupnorm_weight[freq_idx][encdec_idx][layer_idx]
-                                             [1],
-        model.dconv_layers_4_groupnorm_bias[freq_idx][encdec_idx][layer_idx][1],
-        1, 1e-05);
-
-    y = demucscpp::glu(y, 1);
-    y = demucscpp::layer_scale(
-        y, model.dconv_layers_6_scale[freq_idx][encdec_idx][layer_idx][1]);
-
-    // if y_copy is shorter than y in the last dim
-    // pad the last dim with zeros to match
-
-    if (y_copy.dimension(2) < y.dimension(2))
-    {
-        // pad the last dim with zeros to match
-        Eigen::Tensor3dXf padded_tensor_copy(
-            y_copy.dimension(0), y_copy.dimension(1), y.dimension(2));
-        padded_tensor_copy.setZero();
-        padded_tensor_copy.slice(Eigen::array<Eigen::Index, 3>({0, 0, 0}),
-                                 y_copy.dimensions()) = y_copy;
-        y_copy = padded_tensor_copy;
+        const auto &w0 =
+            model.dconv_layers_0_conv1d_weight[freq_idx][encdec_idx][layer_idx][block];
+        const auto &b0 =
+            model.dconv_layers_0_conv1d_bias[freq_idx][encdec_idx][layer_idx][block];
+        Eigen::Tensor3dXf h =
+            block == 0 ? detail::conv1d_impl<3, 1, 1, 1>(y, w0, b0, false)
+                       : detail::conv1d_impl<3, 1, 2, 2>(y, w0, b0, false);
+        if (block == 1 && h.dimension(2) != mid_crop)
+        {
+            h = demucscpp::crop(h, 2, 0, mid_crop);
+        }
+        h = demucscpp::group_norm_fused_gelu(
+            h,
+            model.dconv_layers_1_groupnorm_weight[freq_idx][encdec_idx][layer_idx][block],
+            model.dconv_layers_1_groupnorm_bias[freq_idx][encdec_idx][layer_idx][block],
+            1e-05);
+        h = detail::conv1d_impl<1, 1, 0, 1>(
+            h,
+            model.dconv_layers_3_conv1d_weight[freq_idx][encdec_idx][layer_idx][block],
+            model.dconv_layers_3_conv1d_bias[freq_idx][encdec_idx][layer_idx][block],
+            false);
+        y = norm_glu_scale_sum(
+            h,
+            model.dconv_layers_4_groupnorm_weight[freq_idx][encdec_idx][layer_idx][block],
+            model.dconv_layers_4_groupnorm_bias[freq_idx][encdec_idx][layer_idx][block],
+            model.dconv_layers_6_scale[freq_idx][encdec_idx][layer_idx][block], y,
+            1e-05);
     }
-
-    // now sum with itself
-    y = y + y_copy;
 }
 
 void demucscpp::common_encoder_layer(
@@ -437,135 +371,105 @@ void demucscpp::common_encoder_layer(
 {
     DEMUCS_PROFILE_SCOPE("common_encoder_layer");
     DEMUCS_PROFILE_LAPS(laps, "enc_layer");
-    // Normalize x using the norm1 weights and biases
-    Eigen::Tensor3dXf q_norm =
-        demucscpp::layer_norm(q, norm1_weight, norm1_bias, eps);
+    // (Rewritten for speed: the tokens are processed in groups of ROWS, each
+    // going through as many steps as possible while in the cache.)
+    using Matrix = Eigen::MatrixXf;
+    using MatrixMap = Eigen::Map<Matrix>;
+    const long T = q.dimension(1), S = k.dimension(1), C = q.dimension(2);
+    const auto W_in = in_proj_weight.transpose(); // (C, 3 C): Q, K, V
+    MatrixMap x(q.data(), T, C);
 
-    Eigen::Tensor3dXf k_norm;
-    if (self_attention)
+    // Queries, keys and values
+    Matrix Q(T, C), K(S, C), V(S, C);
+    const long q_pieces = (T + ROWS - 1) / ROWS, k_pieces = (S + ROWS - 1) / ROWS;
+    const auto project = [&](const Matrix &rows, Matrix &to, long from, int which)
     {
-        k_norm = q_norm;
-    }
-    else
+        auto out = to.middleRows(from, rows.rows());
+        out.noalias() = rows * W_in.middleCols(which * C, C);
+        out.rowwise() += in_proj_bias.segment(which * C, C).transpose();
+    };
+    parallel_for(int(self_attention ? q_pieces : q_pieces + k_pieces), [&](int i)
     {
-        k_norm = demucscpp::layer_norm(k, norm2_weight, norm2_bias, eps);
-    }
-    DEMUCS_PROFILE_LAP(laps, "norm1/2");
-
-    // Cross-attention block
-    // Compute Q, K, V matrices
-
-    int B = q.dimension(0);
-    int T = q.dimension(1);
-    int C = q.dimension(2);
-
-    int S = k.dimension(1);
-
-    // Reshape q, k to 2D matrix of dimensions (T*B, C)
-
-    // Use Eigen::Map to avoid manual loops for reshaping
-    Eigen::MatrixXf q_norm_2d =
-        Eigen::Map<const Eigen::MatrixXf>(q_norm.data(), T, C);
-    Eigen::MatrixXf k_norm_2d =
-        Eigen::Map<const Eigen::MatrixXf>(k_norm.data(), S, C);
-
-    // Compute Q, K, V matrices
-    Eigen::MatrixXf Q =
-        q_norm_2d * in_proj_weight.block(0, 0, C, C).transpose();
-    Eigen::MatrixXf K =
-        k_norm_2d * in_proj_weight.block(C, 0, C, C).transpose();
-    Eigen::MatrixXf V =
-        k_norm_2d * in_proj_weight.block(2 * C, 0, C, C).transpose();
-
-    Eigen::VectorXf q_bias = in_proj_bias.segment(0, C);
-    Eigen::VectorXf k_bias = in_proj_bias.segment(C, C);
-    Eigen::VectorXf v_bias = in_proj_bias.segment(2 * C, C);
-
-    // copied from linear layer: ff1.rowwise() += linear1_bias.transpose();
-    Q.rowwise() += q_bias.transpose();
-    K.rowwise() += k_bias.transpose();
-    V.rowwise() += v_bias.transpose();
-    DEMUCS_PROFILE_LAP(laps, "qkv");
-
-    int head_split = C / num_heads;
-
-    // Attention, per head. (Rewritten for speed.) Head h is columns
-    // [h * head_split, (h + 1) * head_split) of Q, K, V: no copies. The scores
-    // are computed transposed, S x T, so that each query's softmax runs over a
-    // contiguous column, with Eigen's vectorised exp.
-    Eigen::MatrixXf cross_attn_out(T, C);
-    Eigen::MatrixXf scores(S, T);
-    const float scale = 1.0f / std::sqrt((float)head_split);
-    for (int h = 0; h < num_heads; ++h)
-    {
-        const auto Q_head = Q.middleCols(h * head_split, head_split);
-        const auto K_head = K.middleCols(h * head_split, head_split);
-        const auto V_head = V.middleCols(h * head_split, head_split);
-
-        scores.noalias() = (K_head * scale) * Q_head.transpose();
-        for (int t = 0; t < T; ++t)
+        const bool of_q = i < q_pieces;
+        const long from = ROWS * (of_q ? i : i - q_pieces);
+        const long n = std::min(ROWS, (of_q ? T : S) - from);
+        Matrix rows(n, C);
+        if (of_q)
+            layer_norm_rows(q.data(), T, C, from, n, norm1_weight.data(),
+                            norm1_bias.data(), eps, rows.data());
+        else
+            layer_norm_rows(k.data(), S, C, from, n, norm2_weight.data(),
+                            norm2_bias.data(), eps, rows.data());
+        if (of_q)
+            project(rows, Q, from, 0);
+        if (!of_q || self_attention)
         {
-            auto col = scores.col(t);
-            const float max_val = col.maxCoeff();
-            col = (col.array() - max_val).exp().matrix();
-            col /= col.sum();
+            project(rows, K, from, 1);
+            project(rows, V, from, 2);
         }
-        cross_attn_out.middleCols(h * head_split, head_split).noalias() =
-            scores.transpose() * V_head;
-    }
+    });
+    DEMUCS_PROFILE_LAP(laps, "norm1/2, qkv");
+
+    // Attention, per head and group of queries. Head h is columns
+    // [h * head_split, (h + 1) * head_split) of Q, K, V: no copies. The scores
+    // are computed transposed, S x queries, so that each query's softmax runs
+    // over a contiguous column, with Eigen's vectorised exp.
+    const long head_split = C / num_heads;
+    const float scale = 1.0f / std::sqrt((float)head_split);
+    Matrix attention(T, C);
+    parallel_for(int(q_pieces * num_heads), [&](int i)
+    {
+        const long from = i % q_pieces * ROWS, n = std::min(ROWS, T - from);
+        const long col = i / q_pieces * head_split;
+        Matrix scores(S, n);
+        scores.noalias() = K.middleCols(col, head_split) *
+                           (Q.block(from, col, n, head_split) * scale).transpose();
+        for (long t = 0; t < n; ++t)
+        {
+            auto s = scores.col(t);
+            const float max_val = s.maxCoeff();
+            s = (s.array() - max_val).exp().matrix();
+            s /= s.sum();
+        }
+        attention.block(from, col, n, head_split).noalias() =
+            scores.transpose() * V.middleCols(col, head_split);
+    });
     DEMUCS_PROFILE_LAP(laps, "attention");
 
-    // Copy q into q_2d (Map q to 2D matrix)
-    Eigen::Map<Eigen::MatrixXf> q_2d(q.data(), T, C);
+    // Output projection and feedforward block:
+    //   x = x + gamma_1(out_proj(attention))
+    //   x = x + gamma_2(linear2(gelu(linear1(norm3(x)))))
+    parallel_chunks(T, ROWS, [&](long from, long to)
+    {
+        const long n = to - from;
+        auto rows = x.middleRows(from, n);
+        Matrix out(n, C);
+        out.noalias() = attention.middleRows(from, n) * out_proj_weight.transpose();
+        out.rowwise() += out_proj_bias.transpose();
+        out = out.array().rowwise() * gamma1_scale.transpose().array();
+        rows += out;
 
-    // Apply output projection with gamma1_scale
-    Eigen::MatrixXf out_proj = cross_attn_out * out_proj_weight.transpose();
-    out_proj.array().rowwise() += out_proj_bias.transpose().array();
-    out_proj = out_proj.array().rowwise() * gamma1_scale.transpose().array();
+        layer_norm_rows(q.data(), T, C, from, n, norm3_weight.data(),
+                        norm3_bias.data(), eps, out.data());
+        Matrix ff(n, linear1_weight.rows());
+        ff.noalias() = out * linear1_weight.transpose();
+        ff.rowwise() += linear1_bias.transpose();
+        ff = demucscpp::gelu(ff);
+        out.noalias() = ff * linear2_weight.transpose();
+        out.rowwise() += linear2_bias.transpose();
+        out = out.array().rowwise() * gamma2_scale.transpose().array();
+        rows += out;
+    });
+    DEMUCS_PROFILE_LAP(laps, "out_proj, feedforward");
 
-    // Add to q
-    q_2d += out_proj;
-    DEMUCS_PROFILE_LAP(laps, "out_proj");
-
-    // before feedforward, apply norm3 to x i.e. q
-    q_norm = demucscpp::layer_norm(q, norm3_weight, norm3_bias, eps);
-    q_norm_2d = Eigen::Map<const Eigen::MatrixXf>(q_norm.data(), T, C);
-    DEMUCS_PROFILE_LAP(laps, "norm3");
-
-    // Feedforward block
-    // Linear layer 1
-    Eigen::MatrixXf ff1 = q_norm_2d * linear1_weight.transpose();
-    ff1.rowwise() += linear1_bias.transpose();
-
-    ff1 = demucscpp::gelu(ff1);
-    DEMUCS_PROFILE_LAP(laps, "ff1+gelu");
-
-    // Linear layer 2
-    Eigen::MatrixXf ff2 = ff1 * linear2_weight.transpose();
-    ff2.rowwise() += linear2_bias.transpose();
-
-    // Apply gamma_2 scale directly on 2D matrix
-    ff2 = ff2.array().rowwise() * gamma2_scale.transpose().array();
-
-    // now x = x + self.gamma_2(self._ff_block(self.norm3(q))))
-    q_2d += ff2;
-    DEMUCS_PROFILE_LAP(laps, "ff2");
-
-    // Map the 2D data back into a 3D tensor with dimensions (T, B, C)
-    q = Eigen::TensorMap<Eigen::Tensor3dXf>(q_2d.data(), T, B, C);
-
-    // Swap the first and last dimensions to get a tensor with dimensions (B, C,
-    // T)
-    Eigen::array<int, 3> permute_dims_3 = {1, 2, 0};
-    Eigen::Tensor3dXf q_shuf = q.shuffle(permute_dims_3);
-
-    // Normalize the output with norm_out/MyGroupNorm
-    q = demucscpp::group_norm(q_shuf, norm_out_weight, norm_out_bias, 1, eps);
-
-    Eigen::array<int, 3> permute_dims_4 = {0, 2, 1};
-    q_shuf = q.shuffle(permute_dims_4);
-
-    q = q_shuf;
-    DEMUCS_PROFILE_LAP(laps, "shuffle+norm_out");
+    // norm_out (MyGroupNorm): one group, normalised over all tokens and
+    // channels, affine transform indexed by channel
+    const group_stats st = statistics(q, eps);
+    parallel_for(int(C), [&](int c)
+    {
+        auto col = x.col(c).array();
+        col = (col - st.mean[0]) * st.inv_std[0] * norm_out_weight(c) +
+              norm_out_bias(c);
+    });
+    DEMUCS_PROFILE_LAP(laps, "norm_out");
 }
-

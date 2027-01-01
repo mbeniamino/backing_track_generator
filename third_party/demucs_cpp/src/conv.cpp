@@ -4,14 +4,19 @@
 // whole im2col matrix (or the mostly-zero one of the transposed convolution)
 // and without shuffling tensors to and from another layout.
 //
+// The loops are split between the threads of the team, if there is one
+// (team.hpp).
+//
 // Layouts (Eigen tensors are column-major, the first index varies fastest):
 // - conv2d / conv2d_tr: x is (C, H, W): each position's channels are contiguous.
 // - conv1d / conv1d_tr: x is (A, C, L), convolved along L for every a.
 
 #include "conv.hpp"
 
+#include "team.hpp"
 #include <algorithm>
 #include <cstring>
+#include <vector>
 #include <unsupported/Eigen/SpecialFunctions>
 
 namespace demucscpp::detail
@@ -24,6 +29,9 @@ namespace
 // (Ci*Kh*Kw x block) stays a few MB.
 constexpr int POSITIONS_PER_BLOCK = 1024;
 
+using MatrixMap = Eigen::Map<Eigen::MatrixXf>;
+using ConstMatrixMap = Eigen::Map<const Eigen::MatrixXf>;
+
 template <typename Derived> void gelu_inplace(Eigen::ArrayBase<Derived> &&a)
 {
     a = 0.5f * a * (1.0f + (a * 0.70710678118654752f).erf());
@@ -31,120 +39,122 @@ template <typename Derived> void gelu_inplace(Eigen::ArrayBase<Derived> &&a)
 
 } // namespace
 
-void bias_gelu(float *y, int channels, long positions, const float *bias,
-               bool gelu)
+static void bias_gelu(float *y, int channels, long positions,
+                      const float *bias, bool gelu)
 {
-    Eigen::Map<Eigen::MatrixXf> Y(y, channels, positions);
-    Eigen::Map<const Eigen::VectorXf> b(bias, channels);
-    Y.colwise() += b;
+    MatrixMap Y(y, channels, positions);
+    Y.colwise() += Eigen::Map<const Eigen::VectorXf>(bias, channels);
     if (gelu)
     {
         gelu_inplace(Y.array());
     }
 }
 
-void conv2d_gemm(const float *x, int Ci, int H, int W, const Eigen::MatrixXf &Wm,
+void conv2d_gemm(const float *x, int Ci, int H, int W, const float *w,
                  const float *bias, int Co, int Kh, int Kw, int sh, int sw,
                  int ph, int pw, int dh, int dw, float *y, int Ho, int Wo,
                  bool gelu)
 {
     const int R = Ci * Kh * Kw;
-    const long N = long(Ho) * Wo;
-    Eigen::Map<Eigen::MatrixXf> Y(y, Co, N);
-    Eigen::MatrixXf patches(R, std::min<long>(POSITIONS_PER_BLOCK, N));
-
-    for (long p0 = 0; p0 < N; p0 += POSITIONS_PER_BLOCK)
-    {
-        const int nb = int(std::min<long>(POSITIONS_PER_BLOCK, N - p0));
-        for (int j = 0; j < nb; ++j)
+    const ConstMatrixMap Wm(w, Co, R);
+    parallel_chunks(
+        long(Ho) * Wo, POSITIONS_PER_BLOCK,
+        [&](long p0, long p1)
         {
-            const long p = p0 + j;
-            const int ho = int(p % Ho);
-            const int wo = int(p / Ho);
-            float *col = patches.data() + long(R) * j;
-            for (int kw = 0; kw < Kw; ++kw)
+            const int nb = int(p1 - p0);
+            MatrixMap Y(y + Co * p0, Co, nb);
+            if (Kh == 1 && Kw == 1 && sh == 1 && sw == 1 && ph == 0 && pw == 0)
             {
-                const int wi = wo * sw + kw * dw - pw;
-                for (int kh = 0; kh < Kh; ++kh)
+                // the patches are the input itself
+                Y.noalias() = Wm * ConstMatrixMap(x + Ci * p0, Ci, nb);
+                bias_gelu(Y.data(), Co, nb, bias, gelu);
+                return;
+            }
+            thread_local std::vector<float> buffer;
+            buffer.resize(std::max(buffer.size(), size_t(R) * nb));
+            MatrixMap patches(buffer.data(), R, nb);
+            for (int j = 0; j < nb; ++j)
+            {
+                const long p = p0 + j;
+                const int ho = int(p % Ho);
+                const int wo = int(p / Ho);
+                float *dst = patches.data() + long(R) * j;
+                for (int kw = 0; kw < Kw; ++kw)
                 {
-                    const int hi = ho * sh + kh * dh - ph;
-                    float *dst = col + (kh * Kw + kw) * Ci;
-                    if (hi >= 0 && hi < H && wi >= 0 && wi < W)
+                    const int wi = wo * sw + kw * dw - pw;
+                    for (int kh = 0; kh < Kh; ++kh, dst += Ci)
                     {
-                        std::memcpy(dst, x + long(Ci) * (hi + long(H) * wi),
-                                    sizeof(float) * Ci);
-                    }
-                    else
-                    {
-                        std::memset(dst, 0, sizeof(float) * Ci);
+                        const int hi = ho * sh + kh * dh - ph;
+                        if (hi >= 0 && hi < H && wi >= 0 && wi < W)
+                        {
+                            std::memcpy(dst, x + long(Ci) * (hi + long(H) * wi),
+                                        sizeof(float) * Ci);
+                        }
+                        else
+                        {
+                            std::memset(dst, 0, sizeof(float) * Ci);
+                        }
                     }
                 }
             }
-        }
-        Y.middleCols(p0, nb).noalias() = Wm * patches.leftCols(nb);
-    }
-    bias_gelu(y, Co, N, bias, gelu);
+            Y.noalias() = Wm * patches;
+            bias_gelu(Y.data(), Co, nb, bias, gelu);
+        });
 }
 
-void conv2d_tr_gemm(const float *x, int Ci, int H, int W,
-                    const Eigen::MatrixXf &WmT, const float *bias, int Co,
-                    int Kh, int Kw, int sh, int sw, int ph, int pw, int dh,
-                    int dw, float *y, int Ho, int Wo, bool gelu)
+void conv2d_tr_gemm(const float *x, int Ci, int H, int W, const float *w,
+                    const float *bias, int Co, int Kh, int sh, float *y, int Ho,
+                    bool gelu)
 {
-    const int K = Kh * Kw;
-    const long Nin = long(H) * W;
-    Eigen::Map<const Eigen::MatrixXf> X(x, Ci, Nin);
-    Eigen::Map<Eigen::MatrixXf> Y(y, Co, long(Ho) * Wo);
-    Y.setZero();
-    Eigen::MatrixXf G(long(Co) * K, std::min<long>(POSITIONS_PER_BLOCK, Nin));
+    const ConstMatrixMap Wm(w, Ci, long(Co) * Kh);
+    const long Nin = long(H) * W, Nout = long(Ho) * W;
+    parallel_chunks(Nout, POSITIONS_PER_BLOCK, [&](long p0, long p1)
+                    { std::fill(y + Co * p0, y + Co * p1, 0.0f); });
 
-    for (long p0 = 0; p0 < Nin; p0 += POSITIONS_PER_BLOCK)
+    // Neighbouring input positions add to the same outputs, so neighbouring
+    // blocks can't run at the same time: first the even ones, then the odd.
+    const int blocks = int((Nin + POSITIONS_PER_BLOCK - 1) / POSITIONS_PER_BLOCK);
+    for (int odd = 0; odd < 2; ++odd)
     {
-        const int nb = int(std::min<long>(POSITIONS_PER_BLOCK, Nin - p0));
-        // contributions of each input position to its Kh x Kw outputs
-        G.leftCols(nb).noalias() = WmT * X.middleCols(p0, nb);
-        for (int j = 0; j < nb; ++j)
-        {
-            const long p = p0 + j;
-            const int hi = int(p % H);
-            const int wi = int(p / H);
-            const float *g = G.data() + long(Co) * K * j;
-            for (int kw = 0; kw < Kw; ++kw)
+        parallel_for(
+            (blocks + 1 - odd) / 2,
+            [&](int i)
             {
-                const int wo = wi * sw + kw * dw - pw;
-                if (wo < 0 || wo >= Wo)
-                    continue;
-                for (int kh = 0; kh < Kh; ++kh)
+                const long p0 = long(2 * i + odd) * POSITIONS_PER_BLOCK;
+                const int nb = int(std::min<long>(POSITIONS_PER_BLOCK, Nin - p0));
+                thread_local std::vector<float> buffer;
+                buffer.resize(std::max(buffer.size(), size_t(Co) * Kh * nb));
+                // contributions of each input position to its Kh outputs
+                MatrixMap G(buffer.data(), long(Co) * Kh, nb);
+                G.noalias() = Wm.transpose() * ConstMatrixMap(x + Ci * p0, Ci, nb);
+                for (int j = 0; j < nb; ++j)
                 {
-                    const int ho = hi * sh + kh * dh - ph;
-                    if (ho < 0 || ho >= Ho)
-                        continue;
-                    Y.col(ho + long(Ho) * wo) +=
-                        Eigen::Map<const Eigen::VectorXf>(
-                            g + (kh * Kw + kw) * Co, Co);
+                    const long p = p0 + j;
+                    // the Kh outputs are contiguous
+                    Eigen::Map<Eigen::VectorXf>(
+                        y + Co * (p % H * sh + Ho * (p / H)), long(Co) * Kh) +=
+                        G.col(j);
                 }
-            }
-        }
+            });
     }
-    bias_gelu(y, Co, long(Ho) * Wo, bias, gelu);
+    parallel_chunks(Nout, POSITIONS_PER_BLOCK, [&](long p0, long p1)
+                    { bias_gelu(y + Co * p0, Co, p1 - p0, bias, gelu); });
 }
 
-void conv1d_batched(const float *x, int A, int Ci, int L,
-                    const Eigen::MatrixXf &Wstack, const float *bias, int Co,
-                    int K, int s, int p, int d, float *y, int Lo, bool gelu)
+void conv1d_batched(const float *x, int A, int Ci, int L, const float *w,
+                    const float *bias, int Co, int K, int s, int p, int d,
+                    float *y, int Lo, bool gelu)
 {
-    Eigen::Map<const Eigen::RowVectorXf> b(bias, Co);
-    for (int lo = 0; lo < Lo; ++lo)
+    const Eigen::Map<const Eigen::RowVectorXf> b(bias, Co);
+    const auto step = [&](int lo)
     {
-        Eigen::Map<Eigen::MatrixXf> Y(y + long(A) * Co * lo, A, Co);
+        MatrixMap Y(y + long(A) * Co * lo, A, Co);
         const int li0 = lo * s - p;
         if (d == 1 && li0 >= 0 && li0 + K <= L)
         {
             // the K taps' (A x Ci) blocks are contiguous: one product
-            Y.noalias() =
-                Eigen::Map<const Eigen::MatrixXf>(x + long(A) * Ci * li0, A,
-                                                  long(Ci) * K) *
-                Wstack;
+            Y.noalias() = ConstMatrixMap(x + long(A) * Ci * li0, A, long(Ci) * K) *
+                          ConstMatrixMap(w, Co, long(Ci) * K).transpose();
         }
         else
         {
@@ -154,9 +164,9 @@ void conv1d_batched(const float *x, int A, int Ci, int L,
                 const int li = li0 + k * d;
                 if (li < 0 || li >= L)
                     continue;
-                Y.noalias() += Eigen::Map<const Eigen::MatrixXf>(
-                                   x + long(A) * Ci * li, A, Ci) *
-                               Wstack.middleRows(long(Ci) * k, Ci);
+                Y.noalias() +=
+                    ConstMatrixMap(x + long(A) * Ci * li, A, Ci) *
+                    ConstMatrixMap(w + long(Co) * Ci * k, Co, Ci).transpose();
             }
         }
         Y.rowwise() += b;
@@ -164,7 +174,13 @@ void conv1d_batched(const float *x, int A, int Ci, int L,
         {
             gelu_inplace(Y.array());
         }
-    }
+    };
+    parallel_chunks(Lo, 1 + Lo / 48,
+                    [&](long from, long to)
+                    {
+                        for (long lo = from; lo < to; ++lo)
+                            step(int(lo));
+                    });
 }
 
 } // namespace demucscpp::detail

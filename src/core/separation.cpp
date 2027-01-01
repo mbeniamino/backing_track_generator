@@ -3,6 +3,7 @@
 #include "resample.h"
 
 #include "model.hpp" // demucs.cpp
+#include "team.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -245,12 +246,14 @@ std::vector<Stem> SeparationModel::separate(const AudioBuffer &mix, const Separa
 
 struct SegmentSeparator::Buffers
 {
-    explicit Buffers(int sources)
-        : segment(2, segmentFrames(), sources), stft(segment.padded_segment_samples)
+    Buffers(int sources, int threads, std::function<void()> threadInit)
+        : segment(2, segmentFrames(), sources), stft(segment.padded_segment_samples),
+          team(threads, std::move(threadInit))
     {
     }
     demucscpp::demucs_segment_buffers segment;
     demucscpp::stft_buffers stft;
+    demucscpp::thread_team team;
 };
 
 int SegmentSeparator::segmentFrames()
@@ -258,8 +261,18 @@ int SegmentSeparator::segmentFrames()
     return int(demucscpp::SEGMENT_LEN_SECS * demucscpp::SUPPORTED_SAMPLE_RATE);
 }
 
-SegmentSeparator::SegmentSeparator(std::shared_ptr<const SeparationModel> model)
-    : m_model(std::move(model)), m_buffers(std::make_unique<Buffers>(int(m_model->sources().size())))
+int SegmentSeparator::defaultThreads()
+{
+    int cores = physicalCores();
+    if (cores <= 0)
+        cores = int(std::thread::hardware_concurrency());
+    return std::clamp(cores, 1, 12);
+}
+
+SegmentSeparator::SegmentSeparator(std::shared_ptr<const SeparationModel> model, int threads,
+                                   std::function<void()> threadInit)
+    : m_model(std::move(model)),
+      m_buffers(std::make_unique<Buffers>(int(m_model->sources().size()), threads, std::move(threadInit)))
 {
 }
 
@@ -290,10 +303,17 @@ std::vector<float> SegmentSeparator::run(const float *in, int first, int n, cons
     for (int i = 0; i < frames; ++i)
         for (int c = 0; c < 2; ++c)
             b.mix(c, i) = i < from ? 0.0f : (in[2 * i + c] - float(mean)) / scale;
+    // The decoder works on the end of the segment only, if that is enough:
+    // at least 3 s, as the quality drops with less (measured: with 3 s it
+    // doesn't, except for a little more residue in stems that are silent), and
+    // some margin before `first`.
+    constexpr int MinTail = 128, Margin = 16;
+    const int tail = b.nb_stft_frames - (first - b.pad) / demucscpp::FFT_HOP_SIZE + Margin;
     try {
+        const demucscpp::team_scope scope(&m_buffers->team);
         demucscpp::model_inference(
             *m_model->m_model, b, m_buffers->stft, [cancel](float, const std::string &) { checkCancel(cancel); }, 0.0f,
-            1.0f);
+            1.0f, std::max(MinTail, tail));
     } catch (const Cancelled &) {
         throw;
     } catch (const std::exception &e) {

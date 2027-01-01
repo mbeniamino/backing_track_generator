@@ -104,6 +104,15 @@ private Q_SLOTS:
                 error += (a - b) * (a - b);
             }
         QVERIFY2(signal > 30 * error, qPrintable(QString::number(signal / error)));
+        // The same with several threads, to the last bit.
+        for (int threads : {2, 5}) {
+            SegmentSeparator parallel(std::make_shared<const SeparationModel>(qEnvironmentVariable("BTG_MODEL_DIR")),
+                                      threads);
+            QVERIFY(parallel.run(mix.samples.data(), first, used) == part);
+            CancelFlag cancelled = true;
+            QVERIFY_THROWS_EXCEPTION(Cancelled, parallel.run(mix.samples.data(), first, used, &cancelled));
+            QVERIFY(parallel.run(mix.samples.data(), first, used) == part);
+        }
         // Silence stays silent.
         const std::vector<float> zeros(std::size_t(n) * 2, 0.0f);
         for (float v : separator.run(zeros.data(), 0, 100))

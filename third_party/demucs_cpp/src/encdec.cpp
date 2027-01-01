@@ -1,5 +1,6 @@
 // Derived from demucs.cpp (https://github.com/sevagh/demucs.cpp, MIT License,
-// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: v3 code removed.
+// Copyright (c) 2023 Sevag H), modified for Backing Track Generator: v3 code removed; operations that
+// use several threads (layers.cpp).
 // See ../README.md.
 
 #include "encdec.hpp"
@@ -16,7 +17,7 @@ void demucscpp::apply_freq_encoder(const struct demucscpp::demucs_model &model,
                                    Eigen::Tensor3dXf &x_out)
 {
     DEMUCS_PROFILE_SCOPE("apply_freq_encoder");
-    Eigen::Tensor3dXf x_shuf = x_in.shuffle(Eigen::array<int, 3>({2, 0, 1}));
+    Eigen::Tensor3dXf x_shuf = demucscpp::permute(x_in, 2, 0, 1);
 
     // 2D Convolution operation
     Eigen::Tensor3dXf y;
@@ -46,13 +47,13 @@ void demucscpp::apply_freq_encoder(const struct demucscpp::demucs_model &model,
     };
 
     // reverse all dims
-    Eigen::Tensor3dXf y_shuff = y.shuffle(Eigen::array<int, 3>({2, 1, 0}));
+    Eigen::Tensor3dXf y_shuff = demucscpp::permute(y, 2, 1, 0);
     demucscpp::apply_dconv(model, y_shuff, 0, 0, encoder_idx,
                            y_shuff.dimension(2));
 
     // swap back from H,C,W to C,H,W
     // then put W in front to use conv1d function for width=1 conv2d
-    y = y_shuff.shuffle(Eigen::array<int, 3>({2, 1, 0}));
+    y = demucscpp::permute(y_shuff, 2, 1, 0);
 
     // need rewrite, norm2, glu
     switch (encoder_idx)
@@ -79,7 +80,7 @@ void demucscpp::apply_freq_encoder(const struct demucscpp::demucs_model &model,
         break;
     };
 
-    y_shuff = y.shuffle(Eigen::array<int, 3>({1, 2, 0}));
+    y_shuff = demucscpp::permute(y, 1, 2, 0);
 
     // copy into x_out
     x_out = demucscpp::glu(y_shuff, 0);
@@ -177,7 +178,7 @@ void demucscpp::apply_freq_decoder(const struct demucscpp::demucs_model &model,
                                    const Eigen::Tensor3dXf &skip)
 {
     DEMUCS_PROFILE_SCOPE("apply_freq_decoder");
-    Eigen::Tensor3dXf y = x_in + skip;
+    Eigen::Tensor3dXf y = demucscpp::sum(x_in, skip);
 
     // need rewrite, norm2, glu
     switch (decoder_idx)
@@ -208,8 +209,7 @@ void demucscpp::apply_freq_decoder(const struct demucscpp::demucs_model &model,
 
     // swap first and second dimensions
     // from C,H,W into H,C,W
-    Eigen::Tensor3dXf y_shuff = y.shuffle(Eigen::array<int, 3>({1, 0, 2}));
-    y = y_shuff;
+    y = demucscpp::permute(y, 1, 0, 2);
 
     // start the DConv
     demucscpp::apply_dconv(model, y, 0, 1, 4 - decoder_idx - 1, y.dimension(2));
@@ -217,7 +217,7 @@ void demucscpp::apply_freq_decoder(const struct demucscpp::demucs_model &model,
     // dconv finished
 
     // swap back from H,C,W to C,H,W
-    Eigen::Tensor3dXf y_shuff_2 = y.shuffle(Eigen::array<int, 3>({1, 0, 2}));
+    Eigen::Tensor3dXf y_shuff_2 = demucscpp::permute(y, 1, 0, 2);
 
     // now time for the transpose convolution
 
@@ -254,65 +254,40 @@ void demucscpp::apply_freq_decoder(const struct demucscpp::demucs_model &model,
         }
     };
 
-    int y_dim1_begin = 2;
-    int y_dim1_end = y.dimension(1) - 4;
-
     // remove 2 elements from begin and end of y along dimension 1 (0, 1, 2)
-    x_out = y.slice(Eigen::array<Eigen::Index, 3>({0, y_dim1_begin, 0}),
-                    Eigen::array<Eigen::Index, 3>(
-                        {y.dimension(0), y_dim1_end, y.dimension(2)}));
+    x_out = demucscpp::crop(y, 1, 2, y.dimension(1) - 4);
 }
 
 void demucscpp::apply_time_decoder(const struct demucscpp::demucs_model &model,
                                    int tdecoder_idx,
                                    const Eigen::Tensor3dXf &xt_in,
                                    Eigen::Tensor3dXf &xt_out,
-                                   const Eigen::Tensor3dXf &skip)
+                                   const Eigen::Tensor3dXf &skip,
+                                   int out_length)
 {
     DEMUCS_PROFILE_SCOPE("apply_time_decoder");
-    int crop = demucscpp::TIME_BRANCH_LEN_3;
-    int out_length = demucscpp::TIME_BRANCH_LEN_2;
-    // switch case for tdecoder_idx
-    switch (tdecoder_idx)
-    {
-    case 0:
-        break;
-    case 1:
-        crop = demucscpp::TIME_BRANCH_LEN_2;
-        out_length = demucscpp::TIME_BRANCH_LEN_1;
-        break;
-    case 2:
-        crop = demucscpp::TIME_BRANCH_LEN_1;
-        out_length = demucscpp::TIME_BRANCH_LEN_0;
-        break;
-    case 3:
-        crop = demucscpp::TIME_BRANCH_LEN_0;
-        out_length = demucscpp::TIME_BRANCH_LEN_IN;
-        break;
-    }
-
     // need rewrite, norm2, glu
-    Eigen::Tensor3dXf yt;
+    Eigen::Tensor3dXf yt = demucscpp::sum(xt_in, skip);
     switch (tdecoder_idx)
     {
     case 0:
         yt = demucscpp::conv1d<384, 768, 3, 1, 1, 1>(
-            xt_in + skip, model.tdecoder_rewrite_weight[tdecoder_idx],
+            yt, model.tdecoder_rewrite_weight[tdecoder_idx],
             model.tdecoder_rewrite_bias[tdecoder_idx]);
         break;
     case 1:
         yt = demucscpp::conv1d<192, 384, 3, 1, 1, 1>(
-            xt_in + skip, model.tdecoder_rewrite_weight[tdecoder_idx],
+            yt, model.tdecoder_rewrite_weight[tdecoder_idx],
             model.tdecoder_rewrite_bias[tdecoder_idx]);
         break;
     case 2:
         yt = demucscpp::conv1d<96, 192, 3, 1, 1, 1>(
-            xt_in + skip, model.tdecoder_rewrite_weight[tdecoder_idx],
+            yt, model.tdecoder_rewrite_weight[tdecoder_idx],
             model.tdecoder_rewrite_bias[tdecoder_idx]);
         break;
     case 3:
         yt = demucscpp::conv1d<48, 96, 3, 1, 1, 1>(
-            xt_in + skip, model.tdecoder_rewrite_weight[tdecoder_idx],
+            yt, model.tdecoder_rewrite_weight[tdecoder_idx],
             model.tdecoder_rewrite_bias[tdecoder_idx]);
         break;
     };
@@ -320,7 +295,8 @@ void demucscpp::apply_time_decoder(const struct demucscpp::demucs_model &model,
     yt = demucscpp::glu(yt, 1);
 
     // start the DConv
-    demucscpp::apply_dconv(model, yt, 1, 1, 4 - tdecoder_idx - 1, crop);
+    demucscpp::apply_dconv(model, yt, 1, 1, 4 - tdecoder_idx - 1,
+                           xt_in.dimension(2));
 
     // dconv finished
 
@@ -360,12 +336,8 @@ void demucscpp::apply_time_decoder(const struct demucscpp::demucs_model &model,
         break;
     };
 
-    yt = yt_tmp;
-
     // remove padding
     // 2:2+length
-    xt_out = yt.slice(Eigen::array<Eigen::Index, 3>({0, 0, 2}),
-                      Eigen::array<Eigen::Index, 3>(
-                          {yt.dimension(0), yt.dimension(1), out_length}));
+    xt_out = demucscpp::crop(yt_tmp, 2, 2, out_length);
 }
 

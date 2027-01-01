@@ -103,6 +103,7 @@ private:
     void tick();
     void setBusy(const QString &message); // empty: not busy
     void showError(const QString &message);
+    double chosenDelay() const; // m_delay, or the automatic one (while running)
     void ready(std::shared_ptr<SongPipeline> songs);
 
     const QString m_settingsFile;

@@ -7,6 +7,7 @@
 #include "profile.hpp"
 #include "layers.hpp"
 #include "model.hpp"
+#include "team.hpp"
 #include "tensor.hpp"
 #include <Eigen/Dense>
 
@@ -217,131 +218,68 @@ void demucscpp::apply_crosstransformer(
     float segment_progress)
 {
     DEMUCS_PROFILE_SCOPE("apply_crosstransformer");
-    cb(current_progress + segment_progress * 8.0f / 26.0f,
-       "Applying crosstransformer");
+    const auto report = [&](int step, const char *message)
+    { cb(current_progress + segment_progress * step / 26.0f, message); };
+    report(8, "Applying crosstransformer");
 
-    Eigen::Tensor3dXf pos_embed_2d_pre_reshape =
-        create_2d_sin_embedding(x.dimension(0), x.dimension(1), x.dimension(2));
+    const auto &ct = *model.crosstransformer;
+    const float eps = 1e-5;
 
-    Eigen::Tensor3dXf pos_embed_2d(1, x.dimension(1) * x.dimension(2),
-                                   x.dimension(0));
-    Eigen::Tensor3dXf x_reshape(1, x.dimension(1) * x.dimension(2),
-                                x.dimension(0));
-
-    // x = rearrange(x, "b c fr t1 -> b (t1 fr) c")
-
-    // implement above with eigen for loops
-    // rearrange x too
-    for (int i = 0; i < x.dimension(1); ++i)
+    // The two branches are independent within each layer, so they are
+    // processed at the same time.
+    parallel_for(2, [&](int branch)
     {
-        for (int j = 0; j < x.dimension(2); ++j)
+        if (branch == 0)
         {
-            for (int k = 0; k < x.dimension(0); ++k)
-            {
-                pos_embed_2d(0, j * x.dimension(1) + i, k) =
-                    pos_embed_2d_pre_reshape(k, i, j);
-                x_reshape(0, j * x.dimension(1) + i, k) = x(k, i, j);
-            }
+            // x = rearrange(x, "b c fr t1 -> b (t1 fr) c")
+            const int C = x.dimension(0), Fr = x.dimension(1), T1 = x.dimension(2);
+            Eigen::Tensor3dXf pos = create_2d_sin_embedding(C, Fr, T1);
+            pos.resize(1, C, Fr * T1); // same size: keeps the data
+            x.resize(1, C, Fr * T1);
+            x = demucscpp::layer_norm(demucscpp::permute(x, 0, 2, 1),
+                                      ct.crosstransformer_norm_in_weight,
+                                      ct.crosstransformer_norm_in_bias, eps);
+            demucscpp::add_to(x, demucscpp::permute(pos, 0, 2, 1));
         }
+        else
+        {
+            // (B, C, T2) = xt.shape
+            const int C = xt.dimension(1), T2 = xt.dimension(2);
+            xt = demucscpp::layer_norm(demucscpp::permute(xt, 0, 2, 1),
+                                       ct.crosstransformer_norm_in_t_weight,
+                                       ct.crosstransformer_norm_in_t_bias, eps);
+            demucscpp::add_to(xt, create_sin_embedding(T2, C));
+        }
+    });
+    report(8, "Crosstransformer: norm + pos_embed");
+
+    // Layers 0, 2 and 4 are self-attention, 1 and 3 cross-attention; each kind
+    // has its own array of weights.
+    for (int layer = 0; layer < 5; ++layer)
+    {
+        if (layer % 2 == 0)
+        {
+            parallel_for(2, [&](int branch)
+            {
+                my_transformer_encoder_layer(model, branch == 0 ? x : xt, branch,
+                                             layer / 2);
+            });
+        }
+        else
+        {
+            // each branch sees the other as it was before this layer
+            const Eigen::Tensor3dXf old_x = x, old_xt = xt;
+            parallel_for(2, [&](int branch)
+            {
+                cross_transformer_encoder_layer(model, branch == 0 ? x : xt,
+                                                branch == 0 ? old_xt : old_x,
+                                                branch, layer / 2);
+            });
+        }
+        report(10 + 2 * layer, "Crosstransformer: layer");
     }
 
-    x = x_reshape;
-
-    float eps = 1e-5;
-
-    x = demucscpp::layer_norm(
-            x, model.crosstransformer->crosstransformer_norm_in_weight,
-            model.crosstransformer->crosstransformer_norm_in_bias, eps) +
-        pos_embed_2d;
-    cb(current_progress + segment_progress * 8.0f / 26.0f,
-       "Freq (crosstransformer): norm + pos_embed");
-
-    // (B, C, T2) = xt.shape
-    int C = xt.dimension(1);
-    int T2 = xt.dimension(2);
-
-    Eigen::Tensor3dXf pos_embed_1d = create_sin_embedding(T2, C);
-
-    // shuffle axes of xt from 0,1,2 to 0,2,1
-    Eigen::Tensor3dXf xt_shuf = xt.shuffle(Eigen::array<int, 3>{0, 2, 1});
-
-    xt = demucscpp::layer_norm(
-             xt_shuf, model.crosstransformer->crosstransformer_norm_in_t_weight,
-             model.crosstransformer->crosstransformer_norm_in_t_bias, eps) +
-         pos_embed_1d;
-
-    cb(current_progress + segment_progress * 8.0f / 26.0f,
-       "Time (crosstransformer): norm + pos_embed");
-
-    // actual crosstransformer layers here
-
-    // layer 0 for freq and time is the first MyTransformerEncoderLayer
-    // the argument 0 passed in the function call is the weight index
-    // 0,2,4 -> 0,1,3 in my C++ code because i store the 3 mytransformer layers
-    // in a single array and the 2 crosstransformer layers in another array
-
-    // x = self.layers[0](x)
-    // xt = self.layers_t[0](xt)
-    my_transformer_encoder_layer(model, x, 0, 0);
-    cb(current_progress + segment_progress * 9.0f / 26.0f,
-       "Freq (crosstransformer): layer 0");
-
-    my_transformer_encoder_layer(model, xt, 1, 0);
-    cb(current_progress + segment_progress * 10.0f / 26.0f,
-       "Time (crosstransformer): layer 0");
-
-    // make a copy of x
-    Eigen::Tensor3dXf old_x = x;
-
-    // x is modified in-place and is the final value of x
-    // xt is not modified (const)
-    cross_transformer_encoder_layer(model, x, xt, 0, 0);
-    cb(current_progress + segment_progress * 11.0f / 26.0f,
-       "Freq (crosstransformer): layer 1");
-
-    // xt is modified in-place and is the final value of xt
-    cross_transformer_encoder_layer(model, xt, old_x, 1, 0);
-    cb(current_progress + segment_progress * 12.0f / 26.0f,
-       "Time (crosstransformer): layer 1");
-
-    my_transformer_encoder_layer(model, x, 0, 1);
-    cb(current_progress + segment_progress * 13.0f / 26.0f,
-       "Freq (crosstransformer): layer 2");
-
-    my_transformer_encoder_layer(model, xt, 1, 1);
-    cb(current_progress + segment_progress * 14.0f / 26.0f,
-       "Time (crosstransformer): layer 2");
-
-    // make a copy of x
-    old_x = x;
-
-    // x is modified in-place and is the final value of x
-    cross_transformer_encoder_layer(model, x, xt, 0, 1);
-    cb(current_progress + segment_progress * 15.0f / 26.0f,
-       "Freq (crosstransformer): layer 3");
-
-    // old_xt is modified in-place and is the final value of xt
-    cross_transformer_encoder_layer(model, xt, old_x, 1, 1);
-    cb(current_progress + segment_progress * 16.0f / 26.0f,
-       "Time (crosstransformer): layer 3");
-
-    my_transformer_encoder_layer(model, x, 0, 2);
-    cb(current_progress + segment_progress * 17.0f / 26.0f,
-       "Freq (crosstransformer): layer 4");
-
-    my_transformer_encoder_layer(model, xt, 1, 2);
-    cb(current_progress + segment_progress * 18.0f / 26.0f,
-       "Time (crosstransformer): layer 4");
-
-    // permute last two dims of xt
-    Eigen::array<int, 3> permute_dims = {0, 2, 1};
-    Eigen::Tensor3dXf xt_ret = xt.shuffle(permute_dims);
-    xt = xt_ret;
-
-    // for x, transform from shape (1, 2688, 512) to
-    // (512, 8, 336)
-
-    // first also permute x
-    Eigen::Tensor3dXf x_shuf = x.shuffle(permute_dims);
-    x = x_shuf;
+    // back to (B, C, T)
+    x = demucscpp::permute(x, 0, 2, 1);
+    xt = demucscpp::permute(xt, 0, 2, 1);
 }

@@ -38,10 +38,14 @@ void common_encoder_layer(
     const Eigen::Tensor1dXf &norm_out_bias, const int num_heads,
     float eps = 1e-5, const bool self_attention = false);
 
-Eigen::Tensor3dXf group_norm(const Eigen::Tensor3dXf &x,
-                             const Eigen::Tensor1dXf &w,
-                             const Eigen::Tensor1dXf &b, int num_groups,
-                             float eps);
+// y(i, j, k) = x with dimension d0 first, then d1, then d2 (as x.shuffle()).
+Eigen::Tensor3dXf permute(const Eigen::Tensor3dXf &x, int d0, int d1, int d2);
+
+// Elements [first, first + n) of dimension 1 or 2.
+Eigen::Tensor3dXf crop(const Eigen::Tensor3dXf &x, int dim, long first, long n);
+
+void add_to(Eigen::Tensor3dXf &y, const Eigen::Tensor3dXf &x);
+Eigen::Tensor3dXf sum(const Eigen::Tensor3dXf &a, const Eigen::Tensor3dXf &b);
 
 Eigen::Tensor3dXf group_norm_fused_gelu(const Eigen::Tensor3dXf &x,
                                         const Eigen::Tensor1dXf &w,
@@ -53,13 +57,6 @@ Eigen::Tensor3dXf layer_norm(const Eigen::Tensor3dXf &x,
 
 Eigen::Tensor3dXf glu(const Eigen::Tensor3dXf &x, const int dim);
 
-inline Eigen::Tensor3dXf gelu(const Eigen::Tensor3dXf &x)
-{
-    return x.unaryExpr(
-        [](float a)
-        { return 0.5f * a * (1.0f + std::erf(a / std::sqrt(2.0f))); });
-}
-
 inline Eigen::MatrixXf gelu(const Eigen::MatrixXf &x)
 {
     // exact (erf) GELU, with Eigen's vectorised erf
@@ -68,37 +65,6 @@ inline Eigen::MatrixXf gelu(const Eigen::MatrixXf &x)
         .matrix();
 }
 
-inline Eigen::Tensor3dXf layer_scale(const Eigen::Tensor3dXf &x,
-                                     const Eigen::Tensor1dXf &scale_weights)
-{
-    Eigen::Tensor3dXf y_out(x.dimensions());
-    for (int i = 0; i < x.dimension(1); ++i)
-    {
-        y_out.chip<1>(i) = x.chip<1>(i) * scale_weights(i);
-    }
-    return y_out;
-}
-
-inline float calculate_variance(const Eigen::Tensor3dXf &tensor, float mean)
-{
-    Eigen::Tensor<float, 0> sum_squares = (tensor - mean).square().sum();
-    float variance = sum_squares(0) / (tensor.size() - 1);
-    return variance;
-}
-
-inline float calculate_variance(const Eigen::Tensor2dXf &tensor, float mean)
-{
-    Eigen::Tensor<float, 0> sum_squares = (tensor - mean).square().sum();
-    float variance = sum_squares(0) / (tensor.size() - 1);
-    return variance;
-}
-
-inline float calculate_variance(const Eigen::Tensor1dXf &tensor, float mean)
-{
-    Eigen::Tensor<float, 0> sum_squares = (tensor - mean).square().sum();
-    float variance = sum_squares(0) / (tensor.size() - 1);
-    return variance;
-}
 } // namespace demucscpp
 
 
