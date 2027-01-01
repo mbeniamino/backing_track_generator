@@ -5,13 +5,14 @@ Release (see the `Windows (C++)` workflow): write it before tagging
 `v<version>`. Versions up to 0.2.0 were the Python version: their changelog is
 on the `python` branch.
 
-## Unreleased
+## 0.4.0
 
-- **Benji's Live Backing Track** (`backing-track-live`, Linux with PipeWire): a
-  second app that separates whatever the computer is playing, live, to mute,
-  solo, change the volume of and transpose its instruments, about two
-  seconds behind the player; and mixes in an instrument or microphone with LV2 effects
-  (guitarix, Neural Amp Modeler, …) at no latency added to the sound card's.
+- **Benji's Live Backing Track** (`backing-track-live`, only on Linux with
+  PipeWire, not in the Windows installer): a second app that separates whatever
+  the computer is playing, live, to mute, solo, change the volume of and
+  transpose its instruments, about two seconds behind the player (on a 12-core
+  CPU); and mixes in an instrument or microphone with LV2 effects (guitarix,
+  Neural Amp Modeler, …) at no latency added to the sound card's.
 - **Separation is almost twice as fast**, with the same result.
 - **Transposition in steps of half a semitone** (a quarter of a tone) instead of
   a whole one. Version 0.3.0 opens projects saved with a half step at their

@@ -286,7 +286,8 @@ minimum latency for the captured input only. No metronome, no speed change
   (guitarix's workers crashed without it). All 115 guitarix/gxplugins effects
   installed pass a processing test. Six effects (amp, cabinet, reverbs) take
   ~20 % of a 64-frame block while separating, without xruns.
-- Tested on a separate PipeWire instance with virtual devices, not on real ones.
+- Tested on a separate PipeWire instance with virtual devices, and by the user on
+  the real ones.
 
 Next: VST3. The delay could only get much shorter with a GPU or a smaller model.
 

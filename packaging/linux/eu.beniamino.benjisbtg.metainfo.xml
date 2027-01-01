@@ -55,6 +55,11 @@
   </supports>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2027-01-01">
+      <description>
+        <p>A second app separates what the computer is playing, live. Separation is almost twice as fast, and transposition goes in steps of half a semitone.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-11-29">
       <description>
         <p>The C++ version replaces the Python version: a single native program, with the same features and file formats.</p>
