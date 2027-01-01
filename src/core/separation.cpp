@@ -243,4 +243,68 @@ std::vector<Stem> SeparationModel::separate(const AudioBuffer &mix, const Separa
     return stems;
 }
 
+struct SegmentSeparator::Buffers
+{
+    explicit Buffers(int sources)
+        : segment(2, segmentFrames(), sources), stft(segment.padded_segment_samples)
+    {
+    }
+    demucscpp::demucs_segment_buffers segment;
+    demucscpp::stft_buffers stft;
+};
+
+int SegmentSeparator::segmentFrames()
+{
+    return int(demucscpp::SEGMENT_LEN_SECS * demucscpp::SUPPORTED_SAMPLE_RATE);
+}
+
+SegmentSeparator::SegmentSeparator(std::shared_ptr<const SeparationModel> model)
+    : m_model(std::move(model)), m_buffers(std::make_unique<Buffers>(int(m_model->sources().size())))
+{
+}
+
+SegmentSeparator::~SegmentSeparator() = default;
+
+std::vector<float> SegmentSeparator::run(const float *in, int first, int n, const CancelFlag *cancel)
+{
+    const int frames = segmentFrames(), sources = int(m_model->sources().size());
+    // Normalise as Demucs does, but from where the sound starts: the silence
+    // before a song would otherwise make its first seconds look too loud.
+    int from = 0;
+    while (from < frames && in[2 * from] == 0.0f && in[2 * from + 1] == 0.0f)
+        ++from;
+    std::vector<float> out(std::size_t(sources) * 2 * n, 0.0f);
+    if (from == frames)
+        return out;
+    double sum = 0, squares = 0;
+    for (int i = from; i < frames; ++i) {
+        const double v = 0.5 * (double(in[2 * i]) + in[2 * i + 1]);
+        sum += v;
+        squares += v * v;
+    }
+    const double count = frames - from, mean = sum / count;
+    const double variance = squares / count - mean * mean;
+    const float scale = variance > 1e-16 ? float(std::sqrt(variance)) : 1.0f;
+
+    demucscpp::demucs_segment_buffers &b = m_buffers->segment;
+    for (int i = 0; i < frames; ++i)
+        for (int c = 0; c < 2; ++c)
+            b.mix(c, i) = i < from ? 0.0f : (in[2 * i + c] - float(mean)) / scale;
+    try {
+        demucscpp::model_inference(
+            *m_model->m_model, b, m_buffers->stft, [cancel](float, const std::string &) { checkCancel(cancel); }, 0.0f,
+            1.0f);
+    } catch (const Cancelled &) {
+        throw;
+    } catch (const std::exception &e) {
+        throw SeparationError(QStringLiteral("Separation failed: %1").arg(QString::fromUtf8(e.what())));
+    }
+    float *dst = out.data();
+    for (int s = 0; s < sources; ++s)
+        for (int i = first; i < first + n; ++i)
+            for (int c = 0; c < 2; ++c)
+                *dst++ = b.targets_out(s, c, i) * scale + float(mean / sources);
+    return out;
+}
+
 } // namespace btg

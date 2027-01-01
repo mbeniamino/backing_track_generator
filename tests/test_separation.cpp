@@ -86,6 +86,30 @@ private Q_SLOTS:
         QCOMPARE(fractions.back(), 1.0);
     }
 
+    // The live app's single segments: the same stems as a whole separation,
+    // except for its time shift and the context at the edges.
+    void segmentMatchesTheWhole()
+    {
+        const int n = SegmentSeparator::segmentFrames(), first = n / 2, used = 44100;
+        const AudioBuffer mix = testMix(double(n) / 44100 + 0.01);
+        const auto whole = model->separate(mix, {2, 0});
+        SegmentSeparator separator(std::make_shared<const SeparationModel>(qEnvironmentVariable("BTG_MODEL_DIR")));
+        const std::vector<float> part = separator.run(mix.samples.data(), first, used);
+        QCOMPARE(part.size(), std::size_t(6 * 2 * used));
+        double signal = 0, error = 0;
+        for (std::size_t s = 0; s < 6; ++s)
+            for (int i = 0; i < 2 * used; ++i) {
+                const double a = whole[s].audio.samples[2 * std::size_t(first) + i], b = part[s * 2 * used + i];
+                signal += a * a;
+                error += (a - b) * (a - b);
+            }
+        QVERIFY2(signal > 30 * error, qPrintable(QString::number(signal / error)));
+        // Silence stays silent.
+        const std::vector<float> zeros(std::size_t(n) * 2, 0.0f);
+        for (float v : separator.run(zeros.data(), 0, 100))
+            QCOMPARE(v, 0.0f);
+    }
+
     void parallelMatchesSequential()
     {
         const AudioBuffer mix = testMix(17);

@@ -31,3 +31,11 @@ add_executable(test_ui test_ui.cpp uncaught.cpp)
 target_link_libraries(test_ui PRIVATE btg_ui btg_eigen Qt6::Test)
 add_test(NAME test_ui COMMAND test_ui)
 set_tests_properties(test_ui PROPERTIES TIMEOUT 600)
+
+# The live app: its song pipeline, effects (with LV2 plugins, where installed) and window.
+if(BTG_BUILD_LIVE)
+  add_executable(test_live test_live.cpp uncaught.cpp)
+  target_link_libraries(test_live PRIVATE btg_live Qt6::Test)
+  add_test(NAME test_live COMMAND test_live)
+  set_tests_properties(test_live PROPERTIES TIMEOUT 300)
+endif()

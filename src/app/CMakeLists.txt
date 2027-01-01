@@ -13,6 +13,15 @@ endif()
 target_link_libraries(backing-track-generator PRIVATE btg_ui)
 install(TARGETS backing-track-generator)
 
+if(BTG_BUILD_LIVE)
+  add_executable(backing-track-live live_main.cpp)
+  if(BTG_ARCH MATCHES "^x86-64-v[234]$")
+    target_sources(backing-track-live PRIVATE cpu_check.cpp) # properties set above
+  endif()
+  target_link_libraries(backing-track-live PRIVATE btg_live)
+  install(TARGETS backing-track-live)
+endif()
+
 add_executable(btg-make-icons make_icons.cpp)
 target_link_libraries(btg-make-icons PRIVATE btg_ui)
 
@@ -44,6 +53,10 @@ if(BTG_DESKTOP_INTEGRATION)
   install(DIRECTORY ${icons_dir}/ DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor)
   install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/${BTG_APP_ID}.desktop
           DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  if(BTG_BUILD_LIVE)
+    install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/${BTG_APP_ID}.live.desktop
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+  endif()
   install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/${BTG_APP_ID}.metainfo.xml
           DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 endif()

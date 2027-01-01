@@ -8,9 +8,12 @@ pkgrel=1
 pkgdesc='Split a song into stems (Demucs), then mute, loop, transpose and slow them down, with a metronome'
 arch=('x86_64')
 license=('MIT')
-depends=('gcc-libs' 'glibc' 'qt6-base' 'libsndfile' 'portaudio' 'hicolor-icon-theme')
-makedepends=('cmake' 'ninja')
-optdepends=('ffmpeg: open m4a, aac, opus and other formats libsndfile does not read')
+depends=('gcc-libs' 'glibc' 'qt6-base' 'libsndfile' 'portaudio' 'hicolor-icon-theme'
+         'libpipewire' 'lilv' 'libx11')
+makedepends=('cmake' 'ninja' 'lv2')
+optdepends=('guitarix: effects for the live app (any LV2 plugins work)'
+            'wireplumber: session manager, needed by the live app'
+            'ffmpeg: open m4a, aac, opus and other formats libsndfile does not read')
 # LTO off: the build is tested without it (one file relies on per-file
 # floating-point flags for thread-count-independent results).
 options=('!lto')

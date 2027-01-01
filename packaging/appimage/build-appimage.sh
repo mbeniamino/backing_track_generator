@@ -89,6 +89,7 @@ cmake -S "$src" -B "$build/app" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DBTG_ARCH="${BTG_ARCH-x86-64-v3}" \
+    -DBTG_BUILD_LIVE=OFF `# it needs the system's own PipeWire and LV2 plugins` \
     -DBTG_DESKTOP_INTEGRATION=ON
 cmake --build "$build/app" -j"$jobs"
 LD_LIBRARY_PATH=$pa/lib ctest --test-dir "$build/app" --output-on-failure -j"$jobs"

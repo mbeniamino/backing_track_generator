@@ -65,10 +65,32 @@ public:
     static QStringList bagModels(const QString &yamlText);
 
 private:
+    friend class SegmentSeparator;
     QString m_name;
     QStringList m_sources;
     int m_sampleRate = 0;
     std::unique_ptr<demucscpp::demucs_model> m_model;
+};
+
+// Separates one model segment (7.8 s) at a time, for live use, with its own
+// buffers (about 0.5 GB): one per thread. Each run() uses one core.
+class SegmentSeparator
+{
+public:
+    static int segmentFrames();
+
+    explicit SegmentSeparator(std::shared_ptr<const SeparationModel> model);
+    ~SegmentSeparator();
+
+    // `in`: segmentFrames() interleaved stereo frames. Returns frames
+    // [first, first + n) of each stem, interleaved stereo, one stem after the
+    // other, in the model's source order. Throws Cancelled, SeparationError.
+    std::vector<float> run(const float *in, int first, int n, const CancelFlag *cancel = nullptr);
+
+private:
+    struct Buffers;
+    std::shared_ptr<const SeparationModel> m_model;
+    std::unique_ptr<Buffers> m_buffers;
 };
 
 } // namespace btg

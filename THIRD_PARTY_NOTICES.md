@@ -148,6 +148,9 @@ https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt
 - **Qt 6** — LGPL-3.0 (https://www.qt.io/licensing). Source: https://download.qt.io
 - **libsndfile** — LGPL-2.1 (https://libsndfile.github.io/libsndfile/)
 - **PortAudio** — MIT-style, below (http://www.portaudio.com)
+- **PipeWire** (MIT), **lilv** and **LV2** (ISC), **libX11** (MIT) — the live app only, as
+  system libraries. LV2 plugins are separate programs, loaded from the system at the
+  user's choice, each under its own license.
 - **ffmpeg** — run as a separate program when installed, for formats libsndfile can't read.
 
 ### PortAudio

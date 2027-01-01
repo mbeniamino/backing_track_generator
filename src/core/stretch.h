@@ -79,6 +79,17 @@ AudioBuffer shift(const AudioBuffer &x, int semitones, int speed, const StretchP
 
 class Vocoder;
 
+// Stereo audio read at random by a StreamShifter: a whole song, or the recent
+// part of an endless stream.
+class ShifterInput
+{
+public:
+    virtual ~ShifterInput() = default;
+    virtual int sampleRate() const = 0;
+    // Samples [pos, pos + n) of channel c (0, 1); zeros where there is no audio.
+    virtual void read(long long pos, int n, int c, float *out) const = 0;
+};
+
 // shift() as a stream, for real-time playback: the output from frame `start`
 // on, read(n) frames at a time. Same processing as shift(); starting in the
 // middle only costs one window of extra work, and the phases start fresh there
@@ -87,6 +98,8 @@ class StreamShifter
 {
 public:
     StreamShifter(std::shared_ptr<const AudioBuffer> x, int semitones, int speed,
+                  const StretchProfile &profile = {}, long long start = 0);
+    StreamShifter(std::shared_ptr<const ShifterInput> x, int semitones, int speed,
                   const StretchProfile &profile = {}, long long start = 0);
     ~StreamShifter();
     StreamShifter(const StreamShifter &) = delete;
@@ -100,7 +113,7 @@ private:
     long long firstNeeded(long long m) const;
     void fill(long long end);
 
-    std::shared_ptr<const AudioBuffer> m_x;
+    std::shared_ptr<const ShifterInput> m_x;
     std::unique_ptr<Vocoder> m_voc;
     std::shared_ptr<const ResampleKernel> m_kernel; // null when not resampling
     long long m_pos = 0; // next output frame

@@ -83,6 +83,31 @@ PitchFraction pitchFraction(int semitones)
     return PitchTable[std::clamp(semitones, MinSemitones, MaxSemitones) - MinSemitones];
 }
 
+namespace {
+
+class BufferInput : public ShifterInput
+{
+public:
+    explicit BufferInput(const AudioBuffer &x) : m_x(x) {}
+    explicit BufferInput(std::shared_ptr<const AudioBuffer> x) : m_owner(std::move(x)), m_x(*m_owner) {}
+    int sampleRate() const override { return m_x.sampleRate; }
+    void read(long long pos, int n, int c, float *out) const override
+    {
+        const long long len = (long long)m_x.frames();
+        const float *x = m_x.samples.data();
+        for (int i = 0; i < n; ++i) {
+            const long long p = pos + i;
+            out[i] = p >= 0 && p < len ? x[2 * p + c] : 0.0f;
+        }
+    }
+
+private:
+    std::shared_ptr<const AudioBuffer> m_owner;
+    const AudioBuffer &m_x;
+};
+
+} // namespace
+
 // ----- phase vocoder -------------------------------------------------------------
 
 // Phase-vocoder state. Produces the stretched signal block by block, starting
@@ -91,8 +116,8 @@ PitchFraction pitchFraction(int semitones)
 class Vocoder
 {
 public:
-    Vocoder(const AudioBuffer &x, double ratio, const StretchProfile &profile, double formantPitch, long long start)
-        : m_x(x), m_ratio(ratio), m_profile(profile), m_n(windowSize(x.sampleRate, profile)), m_hop(m_n / Overlap),
+    Vocoder(const ShifterInput &x, double ratio, const StretchProfile &profile, double formantPitch, long long start)
+        : m_x(x), m_ratio(ratio), m_profile(profile), m_n(windowSize(x.sampleRate(), profile)), m_hop(m_n / Overlap),
           m_half(m_n / 2), m_bins(m_n / 2 + 1), m_formantPitch(formantPitch)
     {
         const int n = m_n, hop = m_hop;
@@ -106,8 +131,8 @@ public:
         m_binAdvance.resize(m_bins);
         for (int b = 0; b < m_bins; ++b) // a bin-centred sinusoid's phase gain per hop
             m_binAdvance[b] = TwoPi * b * hop / n;
-        m_resetFrom = std::min(m_bins, int(std::ceil(ResetAboveHz * n / x.sampleRate)));
-        m_minGap = TransientMinGapS * x.sampleRate;
+        m_resetFrom = std::min(m_bins, int(std::ceil(ResetAboveHz * n / x.sampleRate())));
+        m_minGap = TransientMinGapS * x.sampleRate();
         m_rise = std::pow(10.0, TransientRiseDb / 20);
         m_pitchedFormants = profile.formant && std::abs(formantPitch - 1) > 1e-6;
         m_centreSlack = hop / (2 * ratio); // half the input distance between frames
@@ -241,12 +266,9 @@ private:
     // Windowed input frame of channel c starting at `start` (zeros outside the input) -> spectrum.
     void analyse(long long start, int c, std::vector<cfloat> &spec)
     {
-        const long long len = (long long)m_x.frames();
-        const float *x = m_x.samples.data();
-        for (int i = 0; i < m_n; ++i) {
-            const long long p = start + i;
-            m_frame[i] = p >= 0 && p < len ? x[2 * p + c] * m_window[i] : 0.0f;
-        }
+        m_x.read(start, m_n, c, m_frame.data());
+        for (int i = 0; i < m_n; ++i)
+            m_frame[i] *= m_window[i];
         m_fft.fwd(spec.data(), m_frame.data(), m_n);
     }
 
@@ -256,7 +278,7 @@ private:
     void formantGain(const std::vector<float> &mag, std::vector<float> &gain)
     {
         const int n = m_n, bins = m_bins;
-        const int lifter = std::max(2, int(m_x.sampleRate * FormantQuefrencyS));
+        const int lifter = std::max(2, int(m_x.sampleRate() * FormantQuefrencyS));
         // log spectral envelope by cepstral liftering
         for (int b = 0; b < bins; ++b)
             m_spec[b] = cfloat(std::log(mag[b] + 1e-9f), 0.0f);
@@ -281,7 +303,7 @@ private:
         }
     }
 
-    const AudioBuffer &m_x;
+    const ShifterInput &m_x;
     const double m_ratio;
     const StretchProfile m_profile;
     const int m_n, m_hop, m_half, m_bins;
@@ -309,7 +331,8 @@ AudioBuffer timeStretch(const AudioBuffer &x, double ratio, const StretchProfile
 {
     const long long outLen = (long long)roundEven(double(x.frames()) * ratio);
     AudioBuffer y(std::size_t(outLen), x.sampleRate);
-    Vocoder voc(x, ratio, profile, formantPitch, 0);
+    const BufferInput input(x);
+    Vocoder voc(input, ratio, profile, formantPitch, 0);
     const double total = double(std::max(voc.framesFor(outLen), 1LL));
     long long filled = 0;
     std::vector<float> done;
@@ -348,13 +371,19 @@ AudioBuffer shift(const AudioBuffer &x, int semitones, int speed, const StretchP
 
 StreamShifter::StreamShifter(std::shared_ptr<const AudioBuffer> x, int semitones, int speed,
                              const StretchProfile &profile, long long start)
+    : StreamShifter(std::make_shared<const BufferInput>(std::move(x)), semitones, speed, profile, start)
+{
+}
+
+StreamShifter::StreamShifter(std::shared_ptr<const ShifterInput> x, int semitones, int speed,
+                             const StretchProfile &profile, long long start)
     : m_x(std::move(x)), m_pos(start)
 {
     const PitchFraction pitch = pitchFraction(semitones);
     if (!pitch.isUnity())
         m_kernel = resampleKernel(pitch.den, pitch.num); // resample by den / num
     const long long first = firstNeeded(start);
-    const int hop = windowSize(m_x->sampleRate, profile) / Overlap;
+    const int hop = windowSize(m_x->sampleRate(), profile) / Overlap;
     const long long k = std::max(0LL, first >= 0 ? first / hop : -((-first + hop - 1) / hop));
     m_voc = std::make_unique<Vocoder>(*m_x, 100.0 / speed * pitch.value(), profile, pitch.value(), k);
     // Stretched samples [bufStart, bufStart + frames); before k * hop they are zeros.

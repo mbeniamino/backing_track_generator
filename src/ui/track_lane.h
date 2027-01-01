@@ -84,6 +84,9 @@ protected:
     void mouseDoubleClickEvent(QMouseEvent *event) override;
 };
 
+// A small checkable button (Mute, Solo), filled with `color` when checked.
+QToolButton *toggleButton(const QString &text, const QColor &color, const QString &tooltip);
+
 // No outer margins: the waveform starts exactly HeaderOffset px from the left,
 // lined up with the rulers and the other lanes.
 class TrackLane : public QWidget

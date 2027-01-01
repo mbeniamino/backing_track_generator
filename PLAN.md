@@ -241,6 +241,45 @@ tests/                    # QtTest, ported from the Python tests
    AppImage build on an old distribution (the AppImage needs the build
    system's glibc or newer).
 
+## The live app (`src/live`, `backing-track-live`)
+
+Decided with the user (2027-01-01): a second program; LV2 effects first (the
+guitarix plugins installed are LV2), VST3 later behind the same `Effect`
+interface; a delay of about 6 s for the songs at first, to be reduced later;
+minimum latency for the captured input only. No metronome, no speed change
+(impossible live).
+
+- **Streaming separation** (`song_pipeline`): every 1.25 s a 7.8 s segment ending
+  at the newest audio is separated; its last 1.25 s are used, with a 50 ms
+  crossfade and 0.2 s of later audio as context. Measured on the Ryzen 9 7900:
+  3.8 s per segment alone, 4.4 s with 4 in parallel, 5.8 s with 8, 8.4 s with 12;
+  quality against the offline stems hardly depends on the context beyond 0.1 s
+  (vocals 19-21 dB SDR from 0.1 s to 4 s; drums 16-18 dB). So 5 workers, and
+  delay = 1.25 + 0.05 + 0.2 + ~4.5 + ~0.4 of buffers, plus a margin: 7 s.
+- **Transposition:** the same `StreamShifter`, reading the stems' recent past
+  through `ShifterInput`. Mute, solo and volume are applied at the output, not
+  before the delay.
+- **Volume** (decided with the user): the sink always passes the audio at 100 %
+  (`softVolumes`); the volume it shows is tied to the output device's, so the
+  volume keys keep working and act at once, on songs and input alike. A sound
+  card's volume is set on its active route, as desktops do; other sinks' on the
+  node.
+- **PipeWire** (`pw_audio`): a stream that is a sink (the default one while
+  running), a stream to the output device that never falls back to the default
+  (ours: a feedback loop), and a filter for the input linked to the devices'
+  ports, all in one `node.group`, so one clock drives them and the delay stays
+  constant. The filter adds 0 samples to the input (measured); killing the
+  program restores the default output (WirePlumber).
+- **LV2** (`lv2_host`): with lilv. Everything plugins do outside the audio callback
+  takes one process-wide lock: they share FFTW, whose planner isn't thread-safe
+  (guitarix's workers crashed without it). All 115 guitarix/gxplugins effects
+  installed pass a processing test. Six effects (amp, cabinet, reverbs) take
+  ~20 % of a 64-frame block while separating, without xruns.
+- Tested on a separate PipeWire instance with virtual devices, not on real ones.
+
+Next: several cores per segment, to shorten the delay (4.5 of the 7 s are the
+time to separate a segment on one core); VST3.
+
 ## Risks
 
 - **Separation speed:** upstream reports ~10 min single-threaded / ~4 min with 4

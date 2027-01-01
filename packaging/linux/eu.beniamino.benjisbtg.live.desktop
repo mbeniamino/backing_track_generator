@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Benji's Live Backing Track
+GenericName=Live Stem Separator
+Comment=Mute, solo and transpose the instruments of whatever is playing, and play along through LV2 effects
+Exec=backing-track-live
+Icon=eu.beniamino.benjisbtg
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+Keywords=stems;separation;karaoke;practice;transpose;guitar;lv2;pipewire;demucs;
+StartupWMClass=backing-track-live

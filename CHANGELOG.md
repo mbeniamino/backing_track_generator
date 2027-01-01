@@ -5,6 +5,14 @@ Release (see the `Windows (C++)` workflow): write it before tagging
 `v<version>`. Versions up to 0.2.0 were the Python version: their changelog is
 on the `python` branch.
 
+## Unreleased
+
+- **Benji's Live Backing Track** (`backing-track-live`, Linux with PipeWire): a
+  second app that separates whatever the computer is playing, live, to mute,
+  solo, change the volume of and transpose its instruments, a few seconds
+  behind the player; and mixes in an instrument or microphone with LV2 effects
+  (guitarix, Neural Amp Modeler, …) at no latency added to the sound card's.
+
 ## 0.3.0
 
 **Benji's Backing Track Generator** replaces the Python version: the app

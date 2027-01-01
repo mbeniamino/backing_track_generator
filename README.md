@@ -48,6 +48,7 @@ Options (`-D<name>=<value>`):
 | Option | Default | |
 |---|---|---|
 | `BTG_ARCH` | `x86-64-v3` | CPU target (`-march`). The default needs AVX2 (x86 CPUs since about 2013–2015). `native`: this machine only. Empty: any x86-64 CPU, about 20 % slower separation. On an older CPU, an `x86-64-v2`–`v4` build exits with a message saying so. |
+| `BTG_BUILD_LIVE` | `ON` if possible | Build the live app (Linux; see below). |
 | `BTG_BUILD_TESTS` | `ON` | Build the tests. |
 | `BTG_INSTALL_TOOLS` | `OFF` | Also install the command-line tools (see below). |
 | `BTG_DESKTOP_INTEGRATION` | `ON` on Linux | Install the menu entry, icons and AppStream metadata. |
@@ -64,6 +65,7 @@ This installs:
 
 ```
 bin/backing-track-generator
+bin/backing-track-live                                         (BTG_BUILD_LIVE=ON)
 share/applications/eu.beniamino.benjisbtg.desktop
 share/metainfo/eu.beniamino.benjisbtg.metainfo.xml            (AppStream: software centres)
 share/icons/hicolor/<size>/apps/eu.beniamino.benjisbtg.png    (16 to 512 px)
@@ -184,6 +186,42 @@ Environment variables: `BTG_MODEL_DIR` (a folder with `htdemucs_6s.yaml` and its
 weights) and `BTG_BEAT_MODEL` (a `final0.ckpt`) use those files instead;
 `HF_ENDPOINT`, `HF_HOME`, `TORCH_HOME` and `XDG_CACHE_HOME`/`XDG_CONFIG_HOME` are
 honoured as usual.
+
+## The live app
+
+`backing-track-live` (Linux with PipeWire and WirePlumber) does the same to
+whatever the computer is playing: a browser, a music player, a game. Press
+Start (or run `backing-track-live --start`) and the sound of every program goes
+through the app, to the output device chosen at the top. Stop, or closing the
+window, puts the previous default output back (so does the system, should the
+app crash).
+
+- **Output volume:** the slider at the top is the output device's own volume,
+  for everything you hear. While the app runs the volume keys set it too: the
+  app's sink shows the device's volume, and passes the songs on at full level.
+- **What's playing:** mute, solo and volume of each instrument (immediate) and
+  transposition by ±12 semitones. The separated sound comes out about 7 s after
+  the player's: pausing or skipping is heard that much later, and a video's
+  picture is ahead of its sound. The delay can be changed; if the computer
+  can't keep up, the sound is interrupted and the delay grows by itself.
+  Separating keeps about 5 cores busy and takes about 3 GB of memory (nothing
+  is separated in silence).
+- **Your input:** a microphone or instrument, one channel or stereo, through a
+  chain of LV2 effects, mixed with the songs in the output device. It doesn't
+  go through the separation: the app adds no latency to the sound card's.
+  *Block* asks PipeWire for smaller (faster) or larger (safer) blocks, for the
+  whole computer while the app runs. *Window* opens a plugin's own window
+  (X11, through XWayland on Wayland), *Controls* lists all its controls, and
+  files such as Neural Amp Modeler's models.
+
+Programs set to a specific output device, instead of the default one, don't go
+through the app. Settings and effects are kept in
+`~/.config/backing-track-generator-cpp/live.json`.
+
+It is built if the development files of PipeWire (1.0+), lilv, LV2 and X11 are
+there (`BTG_BUILD_LIVE`); on Arch: `pacman -S --needed libpipewire lilv lv2 libx11`,
+on Debian/Ubuntu: `apt install libpipewire-0.3-dev liblilv-dev lv2-dev libx11-dev`.
+It is not in the AppImage.
 
 ## Command-line tools
 

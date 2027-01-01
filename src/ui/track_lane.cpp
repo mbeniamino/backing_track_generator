@@ -228,7 +228,7 @@ void VolumeSlider::mouseDoubleClickEvent(QMouseEvent *event)
 
 // ----- TrackLane ------------------------------------------------------------------------------
 
-static QToolButton *toggleButton(const QString &text, const QColor &color, const QString &tooltip)
+QToolButton *toggleButton(const QString &text, const QColor &color, const QString &tooltip)
 {
     auto *b = new QToolButton;
     b->setText(text);
