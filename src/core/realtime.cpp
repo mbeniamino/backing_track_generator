@@ -53,7 +53,7 @@ struct StreamSession::Segment
     }
 };
 
-StreamSession::StreamSession(std::vector<NamedAudio> tracks, int sampleRate, int semitones, int speed,
+StreamSession::StreamSession(std::vector<NamedAudio> tracks, int sampleRate, double semitones, int speed,
                              long long length, long long start, int workers)
     : m_tracks(std::move(tracks)), m_sampleRate(sampleRate), m_semitones(semitones), m_speed(speed),
       m_length(length), m_ahead((long long)(AheadS * sampleRate)), m_low((long long)(LowS * sampleRate)),

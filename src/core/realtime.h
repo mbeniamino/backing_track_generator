@@ -48,13 +48,13 @@ public:
     // Renders `tracks` pitch-shifted by `semitones` at `speed` %. Output frames
     // are frames of the audio at that speed: the session is `length` frames long.
     // Until told otherwise it prepares `start`.
-    StreamSession(std::vector<NamedAudio> tracks, int sampleRate, int semitones, int speed, long long length,
+    StreamSession(std::vector<NamedAudio> tracks, int sampleRate, double semitones, int speed, long long length,
                   long long start = 0, int workers = 0);
     ~StreamSession(); // stops and joins the rendering threads
     StreamSession(const StreamSession &) = delete;
     StreamSession &operator=(const StreamSession &) = delete;
 
-    int semitones() const { return m_semitones; }
+    double semitones() const { return m_semitones; }
     int speed() const { return m_speed; }
     long long length() const { return m_length; }
     int trackCount() const { return int(m_tracks.size()); }
@@ -89,7 +89,9 @@ private:
     void run();
 
     const std::vector<NamedAudio> m_tracks;
-    const int m_sampleRate, m_semitones, m_speed;
+    const int m_sampleRate;
+    const double m_semitones;
+    const int m_speed;
     const long long m_length;
     const long long m_ahead, m_low, m_prime, m_slack, m_history;
 

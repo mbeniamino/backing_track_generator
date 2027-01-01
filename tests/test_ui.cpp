@@ -489,11 +489,11 @@ private Q_SLOTS:
         auto win = stemsWindow();
         for (int i = 0; i < 4; ++i)
             win->actTransposeDown->trigger();
-        QCOMPARE(win->transposeSpin()->value(), -4);
-        QCOMPARE(win->semitones(), 0); // debounce: nothing started yet
-        QVERIFY(waitUntil([&] { return win->semitones() == -4; }));
+        QCOMPARE(win->transposeSpin()->value(), -2.0);
+        QCOMPARE(win->semitones(), 0.0); // debounce: nothing started yet
+        QVERIFY(waitUntil([&] { return win->semitones() == -2; }));
         const auto s = win->engine().streamSession();
-        QVERIFY(s && s->semitones() == -4 && s->speed() == 100);
+        QVERIFY(s && s->semitones() == -2 && s->speed() == 100);
     }
 
     void transposeSurvivesStemSwapAndResetsOnNewFile()
@@ -507,7 +507,7 @@ private Q_SLOTS:
         win->startSeparation(); // stems arrive at original pitch: re-rendered at +2
         waitForBeats(*win);
         QCOMPARE(names(win->engine().tracks()), (QStringList{QStringLiteral("bass"), QStringLiteral("metronome")}));
-        QCOMPARE(win->transposeSpin()->value(), 2);
+        QCOMPARE(win->transposeSpin()->value(), 2.0);
         QVERIFY(waitUntil([&] { return win->semitones() == 2; }));
         QCOMPARE(win->originals()[0].name, QStringLiteral("bass"));
         QDir(tmp()).mkdir(QStringLiteral("other"));
@@ -524,7 +524,7 @@ private Q_SLOTS:
         win->actSpeedDown->trigger();
         QVERIFY(win->speedSpin()->value() == 90 && win->speed() == 100); // debounced
         QVERIFY(waitUntil([&] { return win->speed() == 90; }));
-        QCOMPARE(win->semitones(), 0);
+        QCOMPARE(win->semitones(), 0.0);
         QCOMPARE(win->engine().frames(), std::llround(88200 / 0.9));
         QVERIFY(near(win->engine().duration(), 2.0) && near(win->timeline()->duration(), 2.0));
         QVERIFY(near(win->engine().position(), 0.7, 0.01) && win->engine().loopActive());
@@ -535,20 +535,20 @@ private Q_SLOTS:
         const auto all = win->renderToFile(false, tmp(QStringLiteral("all.wav")));
         QCOMPARE((long long)loadAudio(*all).frames(), win->engine().frames());
         // Combined with a transposition; then saved and reopened.
-        win->transposeSpin()->setValue(-2);
-        QVERIFY(waitUntil([&] { return win->semitones() == -2; }));
+        win->transposeSpin()->setValue(-1.5);
+        QVERIFY(waitUntil([&] { return win->semitones() == -1.5; }));
         QCOMPARE(win->speed(), 90);
-        QVERIFY(win->engine().streamSession()->semitones() == -2 && win->engine().streamSession()->speed() == 90);
+        QVERIFY(win->engine().streamSession()->semitones() == -1.5 && win->engine().streamSession()->speed() == 90);
         m_prompts->savePath = tmp(QStringLiteral("proj"));
         QVERIFY(win->saveProjectAs());
         win.reset();
 
         auto win2 = makeWindow();
         QVERIFY(win2->openProject(tmp(QStringLiteral("proj"))));
-        QVERIFY(win2->speedSpin()->value() == 90 && win2->transposeSpin()->value() == -2);
+        QVERIFY(win2->speedSpin()->value() == 90 && win2->transposeSpin()->value() == -1.5);
         for (const NamedAudio &t : win2->originals())
             QCOMPARE(t.audio->frames(), std::size_t(88200)); // saved at the original tempo
-        QVERIFY(waitUntil([&] { return win2->speed() == 90 && win2->semitones() == -2; }));
+        QVERIFY(waitUntil([&] { return win2->speed() == 90 && win2->semitones() == -1.5; }));
         win2->actSpeedReset->trigger();
         win2->applyTranspose();
         QVERIFY(waitUntil([&] { return win2->speed() == 100; }));
@@ -619,7 +619,7 @@ private Q_SLOTS:
         QVERIFY(near(win2->timeline()->loop()->first, 0.5) && !win2->timeline()->loopEnabled());
         QVERIFY(near(win2->engine().position(), 1.25, 0.01));
         QVERIFY(win2->separated() && win2->sourcePath() == song);
-        QCOMPARE(win2->transposeSpin()->value(), 2);
+        QCOMPARE(win2->transposeSpin()->value(), 2.0);
         for (std::size_t i = 0; i < originals.size(); ++i) // saved at the original pitch
             for (std::size_t k = 0; k < originals[i]->samples.size(); k += 97)
                 QVERIFY(near(win2->originals()[i].audio->samples[k], originals[i]->samples[k], 1e-5));

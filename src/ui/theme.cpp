@@ -65,9 +65,9 @@ QLabel#beatDisplay { font-family: "DejaVu Sans Mono", Consolas, monospace; color
 QLabel#toolbarCaption { color: %7; font-size: 8pt; font-weight: 600; letter-spacing: 1px; padding-left: 4px; }
 QLabel#placeholder { color: %7; font-size: 15pt; }
 
-QSpinBox { background: #0b0c10; border: 1px solid %4; border-radius: 6px; padding: 4px 6px; min-width: 56px;
+QAbstractSpinBox { background: #0b0c10; border: 1px solid %4; border-radius: 6px; padding: 4px 6px; min-width: 56px;
            font-size: 11pt; font-weight: 700; }
-QSpinBox::up-button, QSpinBox::down-button { width: 0px; height: 0px; border: none; image: none; }
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button { width: 0px; height: 0px; border: none; image: none; }
 QToolButton#stepButton { font-size: 13pt; font-weight: 700; min-width: 26px; max-width: 26px; min-height: 26px;
     padding: 0; background: %5; border: 1px solid %4; }
 QToolButton#stepButton:hover { border-color: %11; }

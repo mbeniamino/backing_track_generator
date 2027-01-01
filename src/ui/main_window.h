@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QMainWindow>
 #include <QPointer>
+#include <QDoubleSpinBox>
 #include <QSpinBox>
 
 #include <functional>
@@ -34,8 +35,8 @@ class SeparationJob;
 class TimeRuler;
 class TrackLane;
 
-// Shows +3 / 0 / -2. Takes no keyboard focus, so Space keeps playing/pausing.
-class SemitoneSpinBox : public QSpinBox
+// Shows +3 / 0 / -2.5. Takes no keyboard focus, so Space keeps playing/pausing.
+class SemitoneSpinBox : public QDoubleSpinBox
 {
     Q_OBJECT
 
@@ -43,8 +44,8 @@ public:
     SemitoneSpinBox();
 
 protected:
-    QString textFromValue(int value) const override;
-    int valueFromText(const QString &text) const override;
+    QString textFromValue(double value) const override;
+    double valueFromText(const QString &text) const override;
 };
 
 // Speed as a percentage of the original tempo; takes no keyboard focus.
@@ -117,7 +118,7 @@ public:
     QLabel *timeLabel() const { return m_timeLabel; }
     QLabel *loopLabel() const { return m_loopLabel; }
     QLabel *beatLabel() const { return m_beatLabel; }
-    int semitones() const { return m_semitones; } // as heard
+    double semitones() const { return m_semitones; } // as heard
     int speed() const { return m_speed; } // as heard, percent
     bool isDirty() const { return m_dirty; }
     void setDirty(bool dirty);
@@ -152,7 +153,7 @@ private:
     QString askRenderPath(const std::optional<Timeline::Loop> &loop);
 
     Version targetVersion() const;
-    void setControls(int semitones, int speed);
+    void setControls(double semitones, int speed);
     void resetTransposition(bool keepValue);
     void onTransposeValueChanged();
     void applyOriginal();
@@ -217,7 +218,8 @@ private:
     // Transposition and speed, played processed in real time. The cache holds
     // the originals of the current track set plus versions rendered offline.
     std::unique_ptr<TranspositionCache> m_transposeCache;
-    int m_semitones = 0, m_speed = 100; // applied to the engine
+    double m_semitones = 0;
+    int m_speed = 100; // applied to the engine
     bool m_streamErrorShown = false;
     int m_trackGeneration = 0; // bumps whenever the track set changes
     QTimer *m_transposeTimer;

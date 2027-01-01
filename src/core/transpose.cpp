@@ -15,7 +15,7 @@ long long processedLength(long long frames, int speed)
     return (long long)std::nearbyint(double(frames) * 100.0 / speed);
 }
 
-std::vector<AudioPtr> transposeTracks(const std::vector<NamedAudio> &tracks, int semitones, int speed,
+std::vector<AudioPtr> transposeTracks(const std::vector<NamedAudio> &tracks, double semitones, int speed,
                                       const std::function<void(double)> &progress, const CancelFlag *cancel)
 {
     std::vector<AudioPtr> results(tracks.size());

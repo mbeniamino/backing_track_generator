@@ -22,6 +22,7 @@
 namespace btg {
 
 constexpr int MinSemitones = -12, MaxSemitones = 12;
+constexpr double SemitoneStep = 0.5; // a quarter of a tone
 constexpr int MinSpeed = 50, MaxSpeed = 150, SpeedStep = 5; // percent of the original tempo
 
 using AudioPtr = std::shared_ptr<const AudioBuffer>;
@@ -39,12 +40,12 @@ long long processedLength(long long frames, int speed);
 // of exactly processedLength() frames, in the same order (the originals
 // themselves at 0 semitones and 100 %). `progress` is called from the calling
 // thread. Throws Cancelled, or the first track's failure.
-std::vector<AudioPtr> transposeTracks(const std::vector<NamedAudio> &tracks, int semitones, int speed = 100,
+std::vector<AudioPtr> transposeTracks(const std::vector<NamedAudio> &tracks, double semitones, int speed = 100,
                                       const std::function<void(double)> &progress = {},
                                       const CancelFlag *cancel = nullptr);
 
 // A processed version: (semitones, speed %).
-using Version = std::pair<int, int>;
+using Version = std::pair<double, int>;
 inline constexpr Version OriginalVersion{0, 100};
 
 // Original audio plus an LRU of processed versions. Each version holds all

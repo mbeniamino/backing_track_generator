@@ -60,14 +60,14 @@ private Q_SLOTS:
 
     void transposesPitchAndKeepsLength_data()
     {
-        QTest::addColumn<int>("semitones");
-        for (int s : {-5, 3, 12})
+        QTest::addColumn<double>("semitones");
+        for (double s : {-5.0, 0.5, 3.0, 12.0})
             QTest::newRow(qPrintable(QString::number(s))) << s;
     }
 
     void transposesPitchAndKeepsLength()
     {
-        QFETCH(int, semitones);
+        QFETCH(double, semitones);
         const std::vector<NamedAudio> tracks{{QStringLiteral("bass"), sine(220)}, {QStringLiteral("vocals"), sine(330)}};
         std::vector<double> fractions;
         const auto out = transposeTracks(tracks, semitones, 100, [&](double f) { fractions.push_back(f); });
@@ -101,15 +101,15 @@ private Q_SLOTS:
     void speedChangesLengthNotPitch_data()
     {
         QTest::addColumn<int>("speed");
-        QTest::addColumn<int>("semitones");
+        QTest::addColumn<double>("semitones");
         for (auto [sp, se] : {std::pair{80, 0}, {125, 0}, {70, 2}, {50, 12}, {150, -12}})
-            QTest::newRow(qPrintable(QStringLiteral("%1 %2").arg(sp).arg(se))) << sp << se;
+            QTest::newRow(qPrintable(QStringLiteral("%1 %2").arg(sp).arg(se))) << sp << double(se);
     }
 
     void speedChangesLengthNotPitch()
     {
         QFETCH(int, speed);
-        QFETCH(int, semitones);
+        QFETCH(double, semitones);
         const AudioPtr src = sine(220);
         const AudioPtr out = transposeTracks({{QStringLiteral("bass"), src}}, semitones, speed)[0];
         QCOMPARE((long long)out->frames(), processedLength((long long)src->frames(), speed));

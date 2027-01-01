@@ -41,6 +41,7 @@ constexpr double ResetAboveHz = 150.0; // bass stays phase-continuous through a 
 constexpr double FormantQuefrencyS = 1.0 / 800; // lifter: envelope detail coarser than an 800 Hz voice
 constexpr double FormantMaxGainDb = 20.0;
 constexpr int MinSemitones = -12, MaxSemitones = 12;
+constexpr double SemitoneStep = 0.5; // a quarter of a tone
 } // namespace stretch
 
 struct StretchProfile
@@ -54,14 +55,14 @@ StretchProfile profileFor(const QString &trackName);
 int windowSize(int sampleRate, const StretchProfile &profile);
 
 // The pitch ratio 2^(semitones/12) as a small fraction num/den (error < 0.03
-// cent), semitones in -12..12: the same fractions as the Python app.
+// cent), semitones in -12..12, rounded to SemitoneStep.
 struct PitchFraction
 {
     int num = 1, den = 1;
     double value() const { return double(num) / den; }
     bool isUnity() const { return num == den; }
 };
-PitchFraction pitchFraction(int semitones);
+PitchFraction pitchFraction(double semitones);
 
 using FractionFn = std::function<void(double)>;
 
@@ -74,7 +75,7 @@ AudioBuffer timeStretch(const AudioBuffer &x, double ratio, const StretchProfile
 
 // Pitch-shift by `semitones` and play at `speed` % of the tempo. About
 // frames * 100 / speed frames (the caller fixes the exact length).
-AudioBuffer shift(const AudioBuffer &x, int semitones, int speed, const StretchProfile &profile = {},
+AudioBuffer shift(const AudioBuffer &x, double semitones, int speed, const StretchProfile &profile = {},
                   const CancelFlag *cancel = nullptr, const FractionFn &progress = {});
 
 class Vocoder;
@@ -97,9 +98,9 @@ public:
 class StreamShifter
 {
 public:
-    StreamShifter(std::shared_ptr<const AudioBuffer> x, int semitones, int speed,
+    StreamShifter(std::shared_ptr<const AudioBuffer> x, double semitones, int speed,
                   const StretchProfile &profile = {}, long long start = 0);
-    StreamShifter(std::shared_ptr<const ShifterInput> x, int semitones, int speed,
+    StreamShifter(std::shared_ptr<const ShifterInput> x, double semitones, int speed,
                   const StretchProfile &profile = {}, long long start = 0);
     ~StreamShifter();
     StreamShifter(const StreamShifter &) = delete;

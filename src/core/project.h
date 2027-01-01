@@ -48,7 +48,7 @@ struct ProjectSettings
     std::optional<QString> sourcePath; // where it was, if known (for re-separation)
     bool separated = false;
     std::optional<QString> model;
-    int transpose = 0;
+    double transpose = 0; // semitones, in steps of 0.5
     int speed = 100; // percent of the original tempo
     std::optional<std::pair<double, double>> loop;
     bool loopEnabled = false;

@@ -27,7 +27,7 @@ AudioPtr tone(double freq, double seconds = 4.0, double level = 0.3)
     return a;
 }
 
-std::unique_ptr<StreamSession> sessionFor(const std::vector<NamedAudio> &tracks, int semitones, int speed,
+std::unique_ptr<StreamSession> sessionFor(const std::vector<NamedAudio> &tracks, double semitones, int speed,
                                           long long start = 0)
 {
     const long long length = processedLength((long long)tracks[0].audio->frames(), speed);

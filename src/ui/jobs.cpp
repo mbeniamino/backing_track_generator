@@ -104,7 +104,7 @@ void BeatJob::cancel()
     }
 }
 
-TransposeJob::TransposeJob(std::vector<NamedAudio> tracks, int semitones, int speed, QObject *parent)
+TransposeJob::TransposeJob(std::vector<NamedAudio> tracks, double semitones, int speed, QObject *parent)
     : QObject(parent), m_tracks(std::move(tracks)), m_semitones(semitones), m_speed(speed)
 {
 }

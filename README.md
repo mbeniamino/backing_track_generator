@@ -15,7 +15,7 @@ the file formats are the same.
   on the CPU with code from [demucs.cpp](https://github.com/sevagh/demucs.cpp)
   (about 15-20 s for a 4-minute song on a 12-core CPU). The model is downloaded
   on first use.
-- **Transposition** by ±12 semitones without changing tempo, and **speed**
+- **Transposition** by ±12 semitones, in steps of half a semitone, without changing tempo, and **speed**
   from 50 % to 150 % without changing pitch, with a built-in phase vocoder
   (phase-locked, with sharp transients for drums and formant preservation for
   vocals) that processes the tracks in real time while they play: changes are
@@ -141,7 +141,7 @@ backing-track-generator my-project/     # open a saved project
 | Track volume | slider in the track header (−∞ to +6 dB); double-click resets to 0 dB |
 | Set a loop | drag on the time ruler; drag on the bar numbers to loop whole bars; drag the loop edges on the time ruler to adjust; `[` / `]` set start / end at the playhead (if the playhead is outside the new loop, it jumps to the loop start) |
 | Toggle / clear the loop | L / Shift+L |
-| Transpose | toolbar − / + buttons, `+` / `-` keys, `0` to reset |
+| Transpose (half a semitone at a time) | toolbar − / + buttons, `+` / `-` keys, `0` to reset |
 | Speed (tempo) | toolbar − / + buttons in 5 % steps, `.` / `,` keys, Ctrl+0 to reset; the ruler, loop and beats stay in song time, and the metronome and count-in follow the new tempo |
 | Metronome | the top track, muted when a song is opened: unmute it to hear the click (mute / solo / volume like the others); accented on beat 1 |
 | Count-in | metronome button in the toolbar or C: one bar of clicks before playback starts, at the tempo where you start |
@@ -200,7 +200,7 @@ app crash).
   for everything you hear. While the app runs the volume keys set it too: the
   app's sink shows the device's volume, and passes the songs on at full level.
 - **What's playing:** mute, solo and volume of each instrument (immediate) and
-  transposition by ±12 semitones. The separated sound comes out about 2 s after
+  transposition by ±12 semitones, in steps of half a semitone. The separated sound comes out about 2 s after
   the player's (on a 12-core CPU; more on slower ones): pausing or skipping is
   heard that much later, and a video's picture is ahead of its sound. *Auto*
   is the shortest delay that is safe for the computer, measured at the start;

@@ -90,7 +90,7 @@ public:
     void setMute(int stem, bool mute);
     void setSolo(int stem, bool solo);
     void setMasterGain(float gain);
-    void setSemitones(int semitones);
+    void setSemitones(double semitones);
     // The delay aimed for. Applied at once: skips or adds silence.
     void setDelay(double seconds);
 
@@ -136,7 +136,7 @@ private:
 
     Ring<float> m_input, m_output; // output: all stems' channels interleaved
     std::atomic<long long> m_pushed{0}, m_lost{0}; // input frames received; dropped (m_input full)
-    std::atomic<int> m_semitones{0};
+    std::atomic<double> m_semitones{0};
     std::atomic<float> m_master{1.0f};
     float m_masterLevel = 1.0f;
     std::atomic<double> m_delayTarget;
@@ -153,7 +153,7 @@ private:
     long long m_renderPos = 0; // next song frame to render
     long long m_silence = 0; // frames of silence to insert first
     bool m_started = false;
-    int m_renderedSemitones = 0;
+    double m_renderedSemitones = 0;
     std::vector<float> m_block, m_old, m_frames;
     std::atomic<long long> m_renderedPos{0}; // for delay()
     std::vector<int> m_freeWorkers;

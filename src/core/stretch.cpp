@@ -23,12 +23,16 @@ double roundEven(double x)
     return std::nearbyint(x);
 }
 
-// The exact fractions Fraction(2 ** (s / 12)).limit_denominator(512) of the
-// Python app, for s = -12 .. 12.
-constexpr PitchFraction PitchTable[25] = {
-    {1, 2},     {98, 185},  {55, 98},   {22, 37},   {143, 227}, {295, 442}, {239, 338}, {221, 295}, {277, 349},
-    {37, 44},   {49, 55},   {185, 196}, {1, 1},     {196, 185}, {55, 49},   {44, 37},   {635, 504}, {295, 221},
-    {577, 408}, {442, 295}, {781, 492}, {37, 22},   {841, 472}, {185, 98},  {2, 1},
+// The fractions Fraction(2 ** (s / 12)).limit_denominator(512), for s = -12 ..
+// 12 in steps of half a semitone (the whole ones: as in the Python app).
+constexpr PitchFraction PitchTable[49] = {
+    {1, 2}, {123, 239}, {98, 185}, {247, 453}, {55, 98}, {264, 457}, {22, 37},
+    {112, 183}, {143, 227}, {308, 475}, {295, 442}, {327, 476}, {239, 338}, {238, 327},
+    {221, 295}, {347, 450}, {277, 349}, {183, 224}, {37, 44}, {103, 119}, {49, 55},
+    {453, 494}, {185, 196}, {273, 281}, {1, 1}, {281, 273}, {196, 185}, {494, 453},
+    {55, 49}, {528, 457}, {44, 37}, {519, 424}, {635, 504}, {616, 475}, {295, 221},
+    {327, 238}, {577, 408}, {476, 327}, {442, 295}, {475, 308}, {781, 492}, {665, 407},
+    {37, 22}, {869, 502}, {841, 472}, {453, 247}, {185, 98}, {546, 281}, {2, 1},
 };
 
 // For each bin, the index of the nearest spectral peak (a bin louder than its
@@ -78,9 +82,9 @@ int windowSize(int sampleRate, const StretchProfile &profile)
     return std::max(256, 1 << int(roundEven(std::log2(profile.windowS * sampleRate))));
 }
 
-PitchFraction pitchFraction(int semitones)
+PitchFraction pitchFraction(double semitones)
 {
-    return PitchTable[std::clamp(semitones, MinSemitones, MaxSemitones) - MinSemitones];
+    return PitchTable[std::lround((std::clamp<double>(semitones, MinSemitones, MaxSemitones) - MinSemitones) * 2)];
 }
 
 namespace {
@@ -349,7 +353,7 @@ AudioBuffer timeStretch(const AudioBuffer &x, double ratio, const StretchProfile
     return y;
 }
 
-AudioBuffer shift(const AudioBuffer &x, int semitones, int speed, const StretchProfile &profile,
+AudioBuffer shift(const AudioBuffer &x, double semitones, int speed, const StretchProfile &profile,
                   const CancelFlag *cancel, const FractionFn &progress)
 {
     const PitchFraction pitch = pitchFraction(semitones);
@@ -369,13 +373,13 @@ AudioBuffer shift(const AudioBuffer &x, int semitones, int speed, const StretchP
 
 // ----- streaming -----------------------------------------------------------------------
 
-StreamShifter::StreamShifter(std::shared_ptr<const AudioBuffer> x, int semitones, int speed,
+StreamShifter::StreamShifter(std::shared_ptr<const AudioBuffer> x, double semitones, int speed,
                              const StretchProfile &profile, long long start)
     : StreamShifter(std::make_shared<const BufferInput>(std::move(x)), semitones, speed, profile, start)
 {
 }
 
-StreamShifter::StreamShifter(std::shared_ptr<const ShifterInput> x, int semitones, int speed,
+StreamShifter::StreamShifter(std::shared_ptr<const ShifterInput> x, double semitones, int speed,
                              const StretchProfile &profile, long long start)
     : m_x(std::move(x)), m_pos(start)
 {

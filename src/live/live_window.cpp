@@ -253,16 +253,19 @@ QWidget *LiveWindow::buildSongs()
     m_songInfo->setStyleSheet(QStringLiteral("color: %1;").arg(theme::TextDim.name()));
     head->addWidget(m_songInfo, 1);
     head->addWidget(caption(QStringLiteral("TRANSPOSE")));
-    auto *down = smallButton(QStringLiteral("−"), QStringLiteral("One semitone down"));
-    auto *up = smallButton(QStringLiteral("+"), QStringLiteral("One semitone up"));
+    auto *down = smallButton(QStringLiteral("−"), QStringLiteral("Half a semitone down"));
+    auto *up = smallButton(QStringLiteral("+"), QStringLiteral("Half a semitone up"));
     for (QToolButton *b : {down, up})
         b->setObjectName(QStringLiteral("stepButton"));
-    m_semitones = new QSpinBox;
+    m_semitones = new QDoubleSpinBox;
     m_semitones->setRange(MinSemitones, MaxSemitones);
+    m_semitones->setDecimals(1);
+    m_semitones->setSingleStep(SemitoneStep);
+    m_semitones->setSuffix(QStringLiteral(" st"));
     m_semitones->setAlignment(Qt::AlignCenter);
-    connect(down, &QToolButton::clicked, m_semitones, &QSpinBox::stepDown);
-    connect(up, &QToolButton::clicked, m_semitones, &QSpinBox::stepUp);
-    connect(m_semitones, &QSpinBox::valueChanged, this, [this](int v) {
+    connect(down, &QToolButton::clicked, m_semitones, &QDoubleSpinBox::stepDown);
+    connect(up, &QToolButton::clicked, m_semitones, &QDoubleSpinBox::stepUp);
+    connect(m_semitones, &QDoubleSpinBox::valueChanged, this, [this](double v) {
         if (m_songs)
             m_songs->setSemitones(v);
     });
@@ -943,7 +946,7 @@ void LiveWindow::loadSettings()
     if (f.open(QIODevice::ReadOnly))
         m_saved = QJsonDocument::fromJson(f.readAll()).object();
     auto number = [this](const char *key, double def) { return m_saved.value(QLatin1String(key)).toDouble(def); };
-    m_semitones->setValue(int(number("semitones", 0)));
+    m_semitones->setValue(std::round(number("semitones", 0) * 2) / 2);
     m_delay->setValue(number("songDelay", AutoDelay));
     m_master->setValue(int(number("volume", 0)));
     m_inputGain->setValue(int(number("input_gain", 0)));

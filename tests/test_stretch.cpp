@@ -133,7 +133,7 @@ class TestStretch : public QObject
 private Q_SLOTS:
     void pitchFractionIsAccurate()
     {
-        for (int s = -12; s <= 12; ++s) {
+        for (double s = -12; s <= 12; s += stretch::SemitoneStep) {
             const PitchFraction f = pitchFraction(s);
             const double cents = 1200 * std::log2(f.value()) - 100 * s;
             QVERIFY2(std::abs(cents) < 0.03 && f.den <= 512, qPrintable(QString::number(s)));

@@ -13,6 +13,9 @@ on the `python` branch.
   seconds behind the player; and mixes in an instrument or microphone with LV2 effects
   (guitarix, Neural Amp Modeler, …) at no latency added to the sound card's.
 - **Separation is almost twice as fast**, with the same result.
+- **Transposition in steps of half a semitone** (a quarter of a tone) instead of
+  a whole one. Version 0.3.0 opens projects saved with a half step at their
+  original pitch.
 
 ## 0.3.0
 

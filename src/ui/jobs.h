@@ -80,7 +80,7 @@ class TransposeJob : public QObject
     Q_OBJECT
 
 public:
-    TransposeJob(std::vector<NamedAudio> tracks, int semitones, int speed, QObject *parent = nullptr);
+    TransposeJob(std::vector<NamedAudio> tracks, double semitones, int speed, QObject *parent = nullptr);
     ~TransposeJob() override;
     void start();
     void cancel();
@@ -95,7 +95,8 @@ Q_SIGNALS:
 
 private:
     std::vector<NamedAudio> m_tracks;
-    int m_semitones, m_speed;
+    double m_semitones;
+    int m_speed;
     std::vector<AudioPtr> m_result;
     CancelFlag m_cancel{false};
     std::thread m_thread;

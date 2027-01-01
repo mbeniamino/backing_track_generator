@@ -114,13 +114,13 @@ private Q_SLOTS:
         saveProject(d, settings(), &a);
         const QDateTime before = QFileInfo(QDir(d).filePath(QStringLiteral("tracks/vocals.flac"))).lastModified();
         ProjectSettings s = settings();
-        s.transpose = 5;
+        s.transpose = -2.5;
         s.loop.reset();
         s.loopEnabled = false;
         s.position = 0;
         saveProject(d, s, nullptr);
         const LoadedProject p = loadProject(d);
-        QCOMPARE(p.settings.transpose, 5);
+        QCOMPARE(p.settings.transpose, -2.5);
         QVERIFY(!p.settings.loop && !p.settings.loopEnabled);
         QCOMPARE(QFileInfo(QDir(d).filePath(QStringLiteral("tracks/vocals.flac"))).lastModified(), before);
     }
@@ -302,7 +302,7 @@ private Q_SLOTS:
         f.write(py);
         f.close();
         const LoadedProject p = loadProject(d);
-        QCOMPARE(p.settings.transpose, 2);
+        QCOMPARE(p.settings.transpose, 2.0);
         QVERIFY(!p.settings.sourcePath && !p.settings.model && !p.settings.beats && !p.settings.loop);
         QVERIFY(p.settings.extra.isEmpty());
     }

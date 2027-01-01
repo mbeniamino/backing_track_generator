@@ -66,21 +66,23 @@ QString completeStem(const QString &path)
 SemitoneSpinBox::SemitoneSpinBox()
 {
     setRange(MinSemitones, MaxSemitones);
+    setDecimals(1);
+    setSingleStep(SemitoneStep);
     setSuffix(QStringLiteral(" st"));
     setFocusPolicy(Qt::NoFocus);
     setAlignment(Qt::AlignCenter);
-    setToolTip(QStringLiteral("Transpose all tracks by semitones (+ / − keys, 0 to reset)"));
+    setToolTip(QStringLiteral("Transpose all tracks, in steps of half a semitone (+ / − keys, 0 to reset)"));
 }
 
-QString SemitoneSpinBox::textFromValue(int value) const
+QString SemitoneSpinBox::textFromValue(double value) const
 {
     return value ? QStringLiteral("%1%2").arg(value > 0 ? QStringLiteral("+") : QString()).arg(value)
                  : QStringLiteral("0");
 }
 
-int SemitoneSpinBox::valueFromText(const QString &text) const
+double SemitoneSpinBox::valueFromText(const QString &text) const
 {
-    return QString(text).remove(QStringLiteral("st")).trimmed().toInt();
+    return QString(text).remove(QStringLiteral("st")).trimmed().replace(QLatin1Char(','), QLatin1Char('.')).toDouble();
 }
 
 SpeedSpinBox::SpeedSpinBox()
@@ -300,10 +302,10 @@ void MainWindow::buildUi()
     tb->addWidget(m_timeLabel);
     tb->addSeparator();
     m_transposeSpin = new SemitoneSpinBox;
-    connect(m_transposeSpin, &QSpinBox::valueChanged, this, &MainWindow::onTransposeValueChanged);
+    connect(m_transposeSpin, &QDoubleSpinBox::valueChanged, this, &MainWindow::onTransposeValueChanged);
     m_speedSpin = new SpeedSpinBox;
     connect(m_speedSpin, &QSpinBox::valueChanged, this, &MainWindow::onTransposeValueChanged);
-    const std::tuple<QString, QSpinBox *, QAction *, QAction *> groups[] = {
+    const std::tuple<QString, QAbstractSpinBox *, QAction *, QAction *> groups[] = {
         {QStringLiteral("TRANSPOSE"), m_transposeSpin, actTransposeDown, actTransposeUp},
         {QStringLiteral("SPEED"), m_speedSpin, actSpeedDown, actSpeedUp},
     };
@@ -846,7 +848,7 @@ Version MainWindow::targetVersion() const
     return {m_transposeSpin->value(), m_speedSpin->value()};
 }
 
-void MainWindow::setControls(int semitones, int speed)
+void MainWindow::setControls(double semitones, int speed)
 {
     const QSignalBlocker a(m_transposeSpin), b(m_speedSpin);
     m_transposeSpin->setValue(semitones);

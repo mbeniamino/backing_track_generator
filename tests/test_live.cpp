@@ -171,6 +171,9 @@ private Q_SLOTS:
         p.setSemitones(12);
         const auto up = play(p, t, 120, sine);
         QVERIFY(std::abs(frequency(up, SongRate / 2, SongRate / 2) - 880) < 6);
+        p.setSemitones(0.5);
+        const auto half = play(p, t, 200, sine);
+        QVERIFY(std::abs(frequency(half, SongRate / 2, SongRate) - 440 * std::pow(2, 0.5 / 12)) < 2);
         p.setSemitones(0);
         const auto after = play(p, t, 120, sine);
         QVERIFY(std::abs(frequency(after, SongRate / 2, SongRate / 2) - 440) < 4);

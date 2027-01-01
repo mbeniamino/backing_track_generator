@@ -122,7 +122,7 @@ private:
     QLabel *m_outputPercent;
     QToolButton *m_outputMute;
     QComboBox *m_output, *m_input, *m_channel, *m_block;
-    QSpinBox *m_semitones;
+    QDoubleSpinBox *m_semitones;
     QDoubleSpinBox *m_delay;
     std::vector<Lane> m_lanes;
     VolumeSlider *m_master, *m_inputGain, *m_inputLevel;

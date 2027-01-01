@@ -35,7 +35,7 @@ int main(int argc, char **argv)
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Play a song or its stems through the playback engine."));
     parser.addHelpOption();
-    const QCommandLineOption semitones(QStringLiteral("semitones"), QStringLiteral("Transpose (-12..12)."),
+    const QCommandLineOption semitones(QStringLiteral("semitones"), QStringLiteral("Transpose (-12..12, in steps of 0.5)."),
                                        QStringLiteral("n"), QStringLiteral("0"));
     const QCommandLineOption speed(QStringLiteral("speed"), QStringLiteral("Tempo in percent (50..150)."),
                                    QStringLiteral("pct"), QStringLiteral("100"));
@@ -98,7 +98,7 @@ int main(int argc, char **argv)
         for (const Track &t : tracks)
             names << t.name;
 
-        const int st = parser.value(semitones).toInt();
+        const double st = parser.value(semitones).toDouble();
         const int sp = parser.value(speed).toInt();
         const double tempo = sp / 100.0;
         const long long songFrames = (long long)tracks.front().audio->frames();

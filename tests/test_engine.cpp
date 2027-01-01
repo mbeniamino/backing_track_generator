@@ -124,7 +124,7 @@ std::vector<NamedAudio> loadTones(AudioEngine &eng, double seconds = 4.0)
     return tracks;
 }
 
-std::shared_ptr<StreamSession> sessionFor(const std::vector<NamedAudio> &tracks, int semitones, int speed,
+std::shared_ptr<StreamSession> sessionFor(const std::vector<NamedAudio> &tracks, double semitones, int speed,
                                           long long start = 0)
 {
     const long long length = processedLength((long long)tracks[0].audio->frames(), speed);

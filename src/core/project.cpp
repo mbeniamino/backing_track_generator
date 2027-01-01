@@ -12,6 +12,7 @@
 #include <QSet>
 
 #include <future>
+#include <cmath>
 
 namespace btg {
 
@@ -209,7 +210,7 @@ LoadedProject loadProject(const QString &path)
         s.separated = doc.value(QLatin1String("separated")).toBool();
         if (doc.value(QLatin1String("model")).isString())
             s.model = doc.value(QLatin1String("model")).toString();
-        s.transpose = doc.value(QLatin1String("transpose")).toInt(0);
+        s.transpose = std::round(doc.value(QLatin1String("transpose")).toDouble(0) * 2) / 2;
         s.speed = doc.value(QLatin1String("speed")).toInt(100);
         const QJsonValue loop = doc.value(QLatin1String("loop"));
         if (loop.isObject()) {

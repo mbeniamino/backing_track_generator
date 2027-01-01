@@ -172,9 +172,9 @@ void SongPipeline::setMute(int stem, bool mute) { m_stems.at(stem)->mute = mute;
 void SongPipeline::setSolo(int stem, bool solo) { m_stems.at(stem)->solo = solo; }
 void SongPipeline::setMasterGain(float gain) { m_master = gain; }
 
-void SongPipeline::setSemitones(int semitones)
+void SongPipeline::setSemitones(double semitones)
 {
-    semitones = std::clamp(semitones, stretch::MinSemitones, stretch::MaxSemitones);
+    semitones = std::clamp<double>(semitones, stretch::MinSemitones, stretch::MaxSemitones);
     // Build the resampling kernel (cached) here rather than while rendering.
     if (const PitchFraction pitch = pitchFraction(semitones); !pitch.isUnity())
         resampleKernel(pitch.den, pitch.num);
@@ -390,7 +390,7 @@ bool SongPipeline::render()
     if (ready < m_renderPos + BlockFrames + ShiftAhead)
         return false;
 
-    const int semitones = m_semitones;
+    const double semitones = m_semitones;
     const bool change = semitones != m_renderedSemitones;
     for (int s = 0; s < m_stemCount; ++s) {
         Stem &stem = *m_stems[s];
